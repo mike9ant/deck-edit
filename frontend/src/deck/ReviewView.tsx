@@ -61,11 +61,22 @@ export function ReviewHeader({ compare, items, onDecide }: { compare: Compare; i
 
 const stem = (p: string) => p.replace(/\.pptx$/i, '')
 
+/** The From deck's name, marked as such (red, as its chip in the compare bar). */
+function FromDeck({ path }: { path: string }) {
+  return (
+    <>
+      <span className="mr-1 inline-block rounded border border-red-300 bg-red-50 px-1 align-[1px] text-[10px] font-semibold uppercase leading-[14px] tracking-wide text-red-700">From</span>
+      <b className="break-words">{path.split('/').pop()}</b>
+    </>
+  )
+}
+
 /** What Apply will do, and where it writes. */
 export function ApplyDialog({ compare, items, onClose }: { compare: Compare; items: ReviewItem[]; onClose(): void }) {
   const { applyReview } = useCompare()
   const decisions = compare.review!.decisions
   const accepted = items.filter((i) => decisions[i.key] === 'accept')
+  const others = items.length - accepted.length
   const slides = new Set(accepted.map((i) => i.row)).size
   const kinds = (k: ReviewItem['kind']) => accepted.filter((i) => i.kind === k).length
   const canOverwrite = compare.base.kind === 'file'
@@ -106,15 +117,15 @@ export function ApplyDialog({ compare, items, onClose }: { compare: Compare; ite
         <div className="mb-2 text-base font-semibold">Apply the accepted changes</div>
         <p className="text-ink-2">
           <b>{accepted.length}</b> change{accepted.length === 1 ? '' : 's'} on {slides} slide{slides === 1 ? '' : 's'}
-          {parts.length ? <> — {parts.join(', ')}</> : null} — go into <b>{fromPath.split('/').pop()}</b>.
-          {' '}{items.length - accepted.length} other{items.length - accepted.length === 1 ? '' : 's'} not accepted: the From deck keeps its version.
+          {parts.length ? <> — {parts.join(', ')}</> : null} — go into <FromDeck path={fromPath} />.
         </p>
+        {others > 0 && <p className="mt-1.5 text-ink-2">{others} other{others === 1 ? '' : 's'} not accepted: the From deck keeps its version.</p>}
         {compare.diff?.deck.length ? <p className="mt-1 text-xs text-ink-3">Deck-wide differences ({compare.diff.deck.join(', ')}) aren't applied.</p> : null}
         <div className="mt-3 space-y-2">
           <label className={clsx('flex items-start gap-2', !canOverwrite && 'opacity-50')}>
             <input type="radio" className="mt-1" disabled={!canOverwrite} checked={mode === 'overwrite'} onChange={() => setMode('overwrite')} />
             <span>
-              Update <b>{fromPath.split('/').pop()}</b>
+              Update <FromDeck path={fromPath} />
               <span className="block text-xs text-ink-3">
                 {canOverwrite ? 'A backup of the project is taken first — Undo apply puts the file back.' : 'The From side is a backup, not a file in the folder.'}
               </span>

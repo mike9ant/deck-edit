@@ -162,7 +162,7 @@ function HistoryPanel({ onDone }: { onDone(): void }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onDone])
-  const { summaries, openIds, activeId, chats, openChat, openInThisTab, remove } = useChat()
+  const { summaries, openIds, activeId, chats, numbers, openChat, openInThisTab, remove } = useChat()
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const activeBusy = !!(activeId && chats[activeId]?.turns.some((t) => t.status === 'running'))
   return (
@@ -195,8 +195,10 @@ function HistoryPanel({ onDone }: { onDone(): void }) {
                 <div className="flex min-w-0 items-center gap-1.5">
                   {running && <Loader2 size={12} className="shrink-0 animate-spin text-violet-600" />}
                   <span className="truncate text-sm text-ink">{s.title || 'Untitled'}</span>
+                  {/* Open in a tab: the tab's number, as on the tab itself, and whether it's this one. */}
                   {open && (
-                    <span className="shrink-0 whitespace-nowrap rounded border border-hair bg-white px-[5px] py-px text-[9px] font-medium uppercase tracking-wide text-ink-3">
+                    <span className={clsx('flex shrink-0 items-center gap-1 whitespace-nowrap text-[9px] font-medium uppercase tracking-wide', here ? 'text-violet-700' : 'text-ink-3')}>
+                      <ChatNumber n={numbers[s.id]} active={here} />
                       {here ? 'This tab' : 'Open'}
                     </span>
                   )}
