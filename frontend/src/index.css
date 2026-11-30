@@ -70,12 +70,31 @@ body { margin: 0; -webkit-font-smoothing: antialiased; }
   cursor: text;
   transition: outline-color 120ms, background-color 120ms;
 }
-.md-editable [data-md-block]:hover {
-  outline-color: rgb(0 0 0 / 0.08);
+/* Code: dark text on gray (the typography plugin's is near-white on dark, unreadable on the editing
+   tint below). Inline code's gray replaces the backticks the plugin draws around it. */
+.md-editable pre {
+  background-color: #f1f2f4;
+  box-shadow: inset 0 0 0 1px #dfe1e6;
+  color: theme('colors.ink');
 }
+.md-editable :not(pre) > code {
+  border-radius: 4px;
+  background-color: rgb(31 35 40 / 0.08);
+  padding: 0.1em 0.3em;
+  font-weight: 500;
+}
+.md-editable :not(pre) > code::before,
+.md-editable :not(pre) > code::after {
+  content: none;
+}
+.md-editable [data-md-block]:hover {
+  outline-color: rgb(0 0 0 / 0.2);
+}
+/* The block being edited. */
 .md-editable [data-md-block]:focus {
-  outline: 2px solid rgb(59 91 219 / 0.45);
-  background-color: rgb(59 91 219 / 0.03);
+  outline: 2px solid theme('colors.accent');
+  background-color: theme('colors.accent-soft');
+  caret-color: theme('colors.ink');
 }
 .md-editable [data-md-block] [data-md-block]:hover {
   outline-color: transparent;
