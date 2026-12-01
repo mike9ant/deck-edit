@@ -109,7 +109,7 @@ pub struct Chat {
     /// Reasoning effort for the next turn; None = the model's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Fast mode (Opus only) for the next turn.
+    /// Fast mode for the next turn (used only if its model has it: settings::fast_supported).
     #[serde(default)]
     pub fast: bool,
     /// "subscription" | "key"; None = the settings' choice.
@@ -498,7 +498,7 @@ async fn cache_state(State(state): State<AppState>, AxPath(cid): AxPath<String>)
 /// The cache prediction for `chat`'s next turn (its model / effort / fast settings), on login `auth`.
 fn predict_cache(state: &AppState, chat: &Chat, auth: &str) -> crate::cache_check::CacheCheck {
     use crate::cache_check::{learn_ttl, predict, CacheKey};
-    let key = CacheKey { model: chat.model.clone(), effort: chat.effort.clone(), fast: chat.fast && fast_supported(chat.model.as_deref()) };
+    let key = CacheKey { model: chat.model.clone(), effort: chat.effort.clone(), fast: chat.fast && crate::settings::fast_supported(chat.model.as_deref()) };
     let mut ttl = learn_ttl(state.chats.chats.lock().unwrap().values(), Some(auth));
     // No turn on this login reported it yet: the chat's CLI transcript has the API's report.
     if !ttl.1 {
@@ -679,7 +679,7 @@ async fn start_turn(
         mode: Some(chat.mode.clone()),
         model: chat.model.clone(),
         effort: chat.effort.clone(),
-        fast: chat.fast && fast_supported(chat.model.as_deref()),
+        fast: chat.fast && crate::settings::fast_supported(chat.model.as_deref()),
         auth: Some(auth),
         images: images.iter().map(|i| i.meta.clone()).collect(),
         cache: Some(cache),
@@ -717,15 +717,6 @@ async fn start_turn(
     let attached: Vec<(String, String)> = images.into_iter().map(|i| (i.meta.media_type, i.data)).collect();
     tokio::spawn(run_turn(state.clone(), cid.clone(), turn_id.clone(), root, prompt, attached, stop_rx, b.split));
     Ok(Json(json!({ "turnId": turn_id })))
-}
-
-/// Fast mode is Opus-only: available for the Opus alias and for the CLI's
-/// default (typically Opus); explicit other families can't use it.
-pub fn fast_supported(model: Option<&str>) -> bool {
-    match model {
-        None => true,
-        Some(m) => m == "opus" || m.contains("opus"),
-    }
 }
 
 const AUTO_MODE_NOTICE: &str = "Auto approve: edits and shell commands run without asking. \
@@ -1190,7 +1181,9 @@ async fn run_turn(
         Some(Err(e)) => ("error", Some(e), None, None),
     };
     // The CLI always reports a dollar figure, but it's only a real charge when
-    // the turn ran on the API key; on a subscription it's notional — dropped.
+    // the turn ran on the API key; on a subscription it's notional — dropped. (Fast mode
+    // there is paid from usage credits, but the figure isn't known to use fast-mode prices;
+    // the usage line says it's paid, without an amount.)
     let billed_to_key = turn.as_ref().and_then(|t| t.auth.as_deref()) == Some("key") && api_key.is_some();
     let cost = cost.filter(|_| billed_to_key);
     if let Some(e) = &error {

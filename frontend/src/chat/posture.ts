@@ -28,14 +28,18 @@ export const EFFORT_OPTIONS: { id: Effort | ''; label: string }[] = [
 
 /** Until the CLI has been asked what each alias resolves to. */
 export const FALLBACK_MODELS: ModelOption[] = [
-  { id: 'fable', label: 'Fable' },
-  { id: 'opus', label: 'Opus' },
+  { id: 'fable', label: 'Fable', fast: true },
+  { id: 'opus', label: 'Opus', fast: true },
   { id: 'sonnet', label: 'Sonnet' },
   { id: 'haiku', label: 'Haiku' },
+  { id: '', label: 'Default', fast: true },
 ]
 
-/** Fast mode is Opus-only: the Opus alias, or the CLI default (typically Opus). */
-export const fastSupported = (model: string) => model === '' || model === 'default' || model.includes('opus')
+/** Whether fast mode works on a model ('' = the CLI's default), as the server found out from the CLI. */
+export function fastSupported(model: string, options: ModelOption[]): boolean {
+  const id = model === 'default' ? '' : model
+  return !!(options.length ? options : FALLBACK_MODELS).find((o) => o.id === id)?.fast
+}
 
 export function chatPosture(chat: Chat, defaults: { auth: 'subscription' | 'key' }): Posture {
   return {
@@ -58,7 +62,7 @@ export function modelLabel(model: string, options: ModelOption[]) {
 /** `mode · model · effort · ⚡` — the composer chip. */
 export function postureLabel(p: Posture, options: ModelOption[]) {
   const model = !p.model ? 'Default' : (options.find((o) => o.id === p.model)?.label ?? p.model)
-  return `${modeInfo(p.mode).chip} · ${model}${p.effort ? ` · ${p.effort}` : ''}${p.fast && fastSupported(p.model) ? ' · ⚡' : ''}`
+  return `${modeInfo(p.mode).chip} · ${model}${p.effort ? ` · ${p.effort}` : ''}${p.fast && fastSupported(p.model, options) ? ' · ⚡' : ''}`
 }
 
 /** One-line description of the posture a past turn ran under. */

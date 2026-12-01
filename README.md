@@ -77,7 +77,8 @@ your platform.
       commands run without asking — the per-turn backup is the safety net). A running turn
       switches immediately, except into/out of plan.
     - **model** — the CLI's aliases labelled with the version they resolve to (probed from
-      your CLI), or Default; **effort** (model's own … max); **fast mode** (Opus only;
+      your CLI), or Default; **effort** (model's own … max); **fast mode** (on models
+      that have it, as your CLI reports; on a subscription it's paid from usage credits;
       `/fast on|off` in the composer works too); **billing** (Claude subscription or API key).
     - Each pick applies to the chat and becomes the default for new chats. Every turn in the
       transcript notes the mode/model/effort it ran with.

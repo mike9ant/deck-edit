@@ -131,7 +131,7 @@ function AgentSettings() {
               <label className="block text-xs font-medium text-ink-2">Model</label>
               <select className="input mt-1 w-full text-xs" value={settings.defaultModel} onChange={(e) => void update({ defaultModel: e.target.value })}>
                 <option value="">{modelLabel('', options)}</option>
-                {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                {options.filter((o) => o.id).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select>
             </div>
             <div>
@@ -142,8 +142,8 @@ function AgentSettings() {
             </div>
           </div>
           <label className="mt-3 flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={settings.fast} disabled={!fastSupported(settings.defaultModel)} onChange={(e) => void update({ fast: e.target.checked })} />
-            Fast mode <span className="text-ink-3">(Opus only — ~2.5× faster, higher cost)</span>
+            <input type="checkbox" checked={settings.fast} disabled={!fastSupported(settings.defaultModel, options)} onChange={(e) => void update({ fast: e.target.checked })} />
+            Fast mode <span className="text-ink-3">(on models that have it — up to 2.5× faster, at twice the price; on a subscription, paid from usage credits)</span>
           </label>
           <p className="mt-2 text-[11px] text-ink-3">The composer’s chip changes these per chat; your last pick there also becomes the default.</p>
         </Section>

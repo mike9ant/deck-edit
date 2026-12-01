@@ -9,6 +9,7 @@
  */
 
 import { PPTX_ATTRS, type SetTextBodyParagraph, type SetTextBodyRun } from '@diceui/pptx-core'
+import { textChanges } from '../viewers/textMerge'
 import { autoNumber, type TextPoint } from './textEdit'
 
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
@@ -258,6 +259,40 @@ export function buildParagraphs(base: Element[], edited: StyledParagraph[]): str
 
 /** Plain text of notes paragraphs (line breaks as "\n", one line per paragraph). */
 export const notesText = (paragraphs: Element[]) => paragraphs.map((p) => contents(p).map(textOf).join('')).join('\n')
+
+/**
+ * Notes paragraphs' content and formatting as a string, to tell whether two versions are the same.
+ * Not their XML: that differs in namespace declarations, prefixes and attribute order between
+ * paragraphs just built and the same ones read back from the deck.
+ */
+export function notesFingerprint(paragraphs: Element[]): string {
+  const of = (el: Element): unknown => [
+    el.localName,
+    [...el.attributes]
+      .filter((a) => a.name !== 'xmlns' && a.prefix !== 'xmlns')
+      .map((a) => [a.namespaceURI ?? '', a.localName, a.value])
+      .sort((x, y) => (x.join() < y.join() ? -1 : 1)),
+    el.children.length ? [...el.children].map(of) : (el.textContent ?? ''),
+  ]
+  return JSON.stringify(paragraphs.map(of))
+}
+
+/**
+ * Where a point in paragraphs `a` is in `b`, a changed version of them: the same place if the
+ * changes come after it, moved along with its text if they come before, the new text's end if its
+ * own text was replaced. (A paragraph's text may hold line breaks.)
+ */
+export function movedPoint(a: string[], b: string[], at: TextPoint): TextPoint {
+  const pos = a.slice(0, at.p).reduce((n, t) => n + t.length + 1, 0) + at.o
+  let to = pos
+  for (const c of textChanges(a.join('\n'), b.join('\n'))) {
+    if (c.from >= pos) break
+    to += c.insert.length - (Math.min(c.to, pos) - c.from)
+  }
+  let p = 0
+  while (p < b.length - 1 && to > b[p].length) to -= b[p++].length + 1
+  return { p, o: Math.max(0, Math.min(to, b[p]?.length ?? 0)) }
+}
 
 /** Parse `a:p` XML (as buildParagraphs returns) back into elements — the next editing base. */
 export const parseParagraphs = (xml: string[]) => xml.map((x) => new DOMParser().parseFromString(x, 'application/xml').documentElement)

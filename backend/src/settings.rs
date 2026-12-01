@@ -278,6 +278,11 @@ struct ModelOption {
     label: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     default: bool,
+    /// Fast mode works on it.
+    fast: bool,
+    /// The exact model it resolves to (`claude-opus-5-5`), if the CLI said: prices go by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 const MODEL_FAMILIES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
@@ -309,10 +314,49 @@ pub fn label_from_model_id(id: &str) -> String {
     if ver.is_empty() { capitalize(family) } else { format!("{} {}", capitalize(family), ver.join(".")) }
 }
 
-/// What a `--model` alias resolves to (None alias = the CLI's default), read
-/// from the CLI's `init` event before any model call.
-async fn probe_model(bin: &str, alias: Option<&str>) -> Option<String> {
-    let mut args = vec!["-p", ".", "--output-format", "stream-json", "--verbose"];
+/// A model id or alias without a variant suffix: `claude-opus-5-5[1m]` → `claude-opus-5-5`.
+fn base_id(id: &str) -> &str {
+    id.split('[').next().unwrap_or(id)
+}
+
+/// Whether fast mode works on a model, going by its name alone (None = the CLI's default,
+/// typically Opus) — for when the CLI hasn't said (`fast_from_init`).
+fn fast_by_name(model: Option<&str>) -> bool {
+    match model.map(base_id) {
+        None | Some("" | "default") => true,
+        Some(m) => matches!(m, "opus" | "fable" | "claude-opus-5-5" | "claude-opus-5" | "claude-fable-5-2"),
+    }
+}
+
+/// Whether fast mode works on `model`, from what the CLI's `init` event says when asked for it.
+/// "off" with a reason is about the account or network, not the model: go by the name then.
+fn fast_from_init(model: &str, state: Option<&str>, reason: Option<&str>) -> bool {
+    // Removed on 2026-11-30, when the API starts rejecting it; a CLI from before then still says "on".
+    if base_id(model) == "claude-opus-4-8" {
+        return false;
+    }
+    match (state, reason) {
+        (Some("on" | "cooldown"), _) => true,
+        (Some("off"), None) => false,
+        _ => fast_by_name(Some(model)),
+    }
+}
+
+/// Whether fast mode works on a chat's model (None = the CLI's default): as the CLI said when
+/// the model picker's list was last made, else by name.
+pub fn fast_supported(model: Option<&str>) -> bool {
+    let id = model.filter(|m| *m != "default").unwrap_or("");
+    let known = models_cache().lock().unwrap().as_ref().and_then(|(_, options)| options.iter().find(|o| o.id == id).map(|o| o.fast));
+    known.unwrap_or_else(|| fast_from_init(id, None, None))
+}
+
+/// What a `--model` alias resolves to (None alias = the CLI's default) and whether fast mode
+/// works on it, read from the CLI's `init` event. The prompt is a local command, so asking with
+/// fast mode on can't start a (billed) model call.
+async fn probe_model(bin: &str, alias: Option<&str>) -> Option<(String, bool)> {
+    let mut args = vec![
+        "-p", "/cost", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--settings", r#"{"fastMode":true}"#,
+    ];
     if let Some(a) = alias {
         args.extend(["--model", a]);
     }
@@ -329,8 +373,9 @@ async fn probe_model(bin: &str, alias: Option<&str>) -> Option<String> {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if v.get("type").and_then(|t| t.as_str()) == Some("system") {
-                    return v.get("model").and_then(|m| m.as_str()).map(str::to_string);
+                let s = |k: &str| v.get(k).and_then(|x| x.as_str());
+                if s("type") == Some("system") && s("subtype") == Some("init") {
+                    return s("model").map(|m| (m.to_string(), fast_from_init(m, s("fast_mode_state"), s("fast_mode_disabled_reason"))));
                 }
             }
         }
@@ -360,8 +405,10 @@ async fn models(State(state): State<AppState>) -> Json<Vec<ModelOption>> {
         .iter()
         .map(|(fam, res)| ModelOption {
             id: fam.clone(),
-            label: res.as_deref().map(label_from_model_id).unwrap_or_else(|| capitalize(fam)),
+            label: res.as_ref().map(|(m, _)| label_from_model_id(m)).unwrap_or_else(|| capitalize(fam)),
             default: res.is_some() && res == &default_resolved,
+            fast: res.as_ref().map_or_else(|| fast_by_name(Some(fam)), |(_, fast)| *fast),
+            model: res.as_ref().map(|(m, _)| base_id(m).to_string()),
         })
         .collect();
     // Only one "default" even if two aliases resolve alike.
@@ -374,6 +421,14 @@ async fn models(State(state): State<AppState>) -> Json<Vec<ModelOption>> {
             seen = true;
         }
     }
+    // The CLI's default itself (id ""): it may be a model none of the aliases resolve to.
+    options.push(ModelOption {
+        id: String::new(),
+        label: default_resolved.as_ref().map_or_else(|| "Default".into(), |(m, _)| label_from_model_id(m)),
+        default: false,
+        fast: default_resolved.as_ref().map_or_else(|| fast_by_name(None), |(_, fast)| *fast),
+        model: default_resolved.as_ref().map(|(m, _)| base_id(m).to_string()),
+    });
     if probed.iter().any(|(_, r)| r.is_some()) {
         *models_cache().lock().unwrap() = Some((Instant::now(), options.clone()));
     }
@@ -390,5 +445,30 @@ mod tests {
         assert_eq!(label_from_model_id("claude-haiku-4-5-20251001"), "Haiku 4.5");
         assert_eq!(label_from_model_id("claude-fable-5[1m]"), "Fable 5");
         assert_eq!(label_from_model_id("claude-sonnet-5-5"), "Sonnet 5.5");
+    }
+
+    #[test]
+    fn fast_mode_by_name() {
+        for m in [None, Some(""), Some("default"), Some("opus"), Some("fable"), Some("claude-opus-5-5[1m]"), Some("claude-opus-5"), Some("claude-fable-5-2")] {
+            assert!(fast_by_name(m), "{m:?}");
+        }
+        for m in ["sonnet", "haiku", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5-1", "claude-sonnet-5-5"] {
+            assert!(!fast_by_name(Some(m)), "{m}");
+        }
+    }
+
+    #[test]
+    fn fast_mode_as_the_cli_says() {
+        // The CLI's answer wins, also for a model this app doesn't know.
+        assert!(fast_from_init("claude-opus-9", Some("on"), None));
+        assert!(fast_from_init("claude-opus-5-5", Some("cooldown"), None));
+        assert!(!fast_from_init("claude-opus-5-5", Some("off"), None));
+        // Off because of the account or network, or not reported (an older CLI): by name.
+        assert!(fast_from_init("claude-fable-5-2", Some("off"), Some("network_error")));
+        assert!(!fast_from_init("claude-sonnet-5-5", Some("off"), Some("extra_usage_disabled")));
+        assert!(fast_from_init("claude-opus-5-5", None, None));
+        // Removed, whatever an older CLI says.
+        assert!(!fast_from_init("claude-opus-4-8", Some("on"), None));
+        assert!(!fast_from_init("claude-opus-4-8[1m]", Some("on"), None));
     }
 }

@@ -39,7 +39,7 @@ export function PosturePopover({ posture, models, runningMode, running, apiKeyAv
     ? `${current.chip} · next ${modeInfo(posture.mode).name} · ${postureLabel(posture, models).split(' · ').slice(1).join(' · ')}`
     : postureLabel({ ...posture, mode: current.id }, models)
   const defaultModel = models.find((o) => o.default)?.label
-  const canFast = fastSupported(posture.model)
+  const canFast = fastSupported(posture.model, models)
   const fastActive = posture.fast && canFast
   const auth = apiKeyAvailable ? posture.auth : 'subscription'
 
@@ -96,7 +96,7 @@ export function PosturePopover({ posture, models, runningMode, running, apiKeyAv
 
           <Heading border>Model</Heading>
           <div className="flex flex-wrap gap-1.5 px-3 pb-2">
-            {[{ id: '', label: defaultModel ? `Default (${defaultModel})` : 'Default' } as ModelOption, ...models].map((o) => (
+            {[{ id: '', label: defaultModel ? `Default (${defaultModel})` : 'Default' } as ModelOption, ...models.filter((o) => o.id)].map((o) => (
               <button
                 key={o.id || 'default'}
                 type="button"
@@ -139,7 +139,7 @@ export function PosturePopover({ posture, models, runningMode, running, apiKeyAv
               disabled={running || !canFast}
               onClick={() => onChange({ fast: !posture.fast })}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-ink-3 hover:bg-paper disabled:opacity-40"
-              title={canFast ? 'Opus ~2.5× faster, higher cost' : 'Fast mode is Opus-only — not available on the selected model.'}
+              title={canFast ? `Up to 2.5× faster, at twice the price${auth === 'subscription' ? ' — paid from your Claude usage credits, not your plan' : ''}` : "The selected model doesn't have fast mode."}
               aria-pressed={fastActive}
             >
               <Zap size={13} /> Fast mode

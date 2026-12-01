@@ -179,9 +179,14 @@ export interface Posture {
 }
 
 export interface ModelOption {
+  /** An alias, or '' for the CLI's own default (not a separate choice in the pickers). */
   id: string
   label: string
   default?: boolean
+  /** Fast mode works on it. */
+  fast?: boolean
+  /** The exact model it resolves to (`claude-opus-5-5`), if the CLI said. */
+  model?: string
 }
 
 export interface AgentSettings {

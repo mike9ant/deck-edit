@@ -13,7 +13,7 @@ import clsx from 'clsx'
 import type { PresentationData, SlideData } from '@diceui/pptx-core'
 import { registerPendingCommit, useDecks, type DeckSession } from './deckStore'
 import { readNotesParagraphs, writeNotes } from './speakerNotes'
-import { buildParagraphs, notesText, parseParagraphs, renderNotes, styleRange, type StyleProp, type StyledParagraph } from './notesRich'
+import { buildParagraphs, movedPoint, notesFingerprint, notesText, parseParagraphs, renderNotes, styleRange, type StyleProp, type StyledParagraph } from './notesRich'
 import { domPointAt, paragraphsText, readParagraphs, readParagraphsAt, watchBullets, type TextPoint } from './textEdit'
 import { short } from './deckModel'
 import { useNotes } from '../store/notesStore'
@@ -55,6 +55,11 @@ export function NotesPane({ session }: { session: DeckSession }) {
   /** The slide whose notes the editor shows (pending typing is saved there, even after switching slides). */
   const shown = useRef<string | null>(null)
   const savedText = useRef('')
+  /** The deck's notes as the editor knows them (`notesFingerprint`): if the deck's differ, someone else changed them. */
+  const known = useRef('')
+  /** Notes edits being made, and a count of those done (or not needed): the deck's notes are checked again then. */
+  const commits = useRef(0)
+  const [settled, setSettled] = useState(0)
   const dirty = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const undoRedoRef = useRef<(redo: boolean) => Promise<void>>(async () => {})
@@ -144,6 +149,11 @@ export function NotesPane({ session }: { session: DeckSession }) {
     setSaving(true)
     const no = pres.slides.findIndex((s) => s.id === sid) + 1
     const before = savedText.current
+    // Known from the start: the deck's new version shows up before this returns, and isn't news.
+    const knownBefore = known.current
+    const committed = notesFingerprint(parseParagraphs(xml))
+    if (shown.current === sid) known.current = committed
+    commits.current++
     const ok = await useDecks.getState().applyCustom(
       session.key,
       value.trim()
@@ -158,10 +168,16 @@ export function NotesPane({ session }: { session: DeckSession }) {
       `notes:${sid}`,
       [sid],
     )
-    if (ok) savedText.current = value
+    commits.current--
+    // (Unless another slide's notes are shown by now: these are about the ones shown.)
+    if (shown.current === sid) {
+      if (ok) savedText.current = value
+      else if (known.current === committed) known.current = knownBefore
+    }
     // The typed text is in the deck now: the comparison reads it there (no stale preview later).
     if (ok && !dirty.current) setTyping(session.key, null)
     setSaving(false)
+    setSettled((n) => n + 1)
   }
 
   /** Save pending typing (reads the editor synchronously, so it's safe to call right before re-rendering). */
@@ -174,7 +190,7 @@ export function NotesPane({ session }: { session: DeckSession }) {
     const edited = readParagraphs(el)
     const value = paragraphsText(edited)
     // Typed and deleted again: nothing to save (and no empty undo step). Formatting only changes via toggles, saved there.
-    if (value === savedText.current && !edited.some((p) => p.noBullet)) return
+    if (value === savedText.current && !edited.some((p) => p.noBullet)) return setSettled((n) => n + 1)
     await commit(sid, buildParagraphs(base.current, edited), value)
   }
 
@@ -186,27 +202,45 @@ export function NotesPane({ session }: { session: DeckSession }) {
     await committing.current
   }), [])
 
-  // Load the notes when the slide changes or the deck reloads — but never
-  // overwrite what's being typed.
+  // Load the notes when the slide changes or the deck does (the agent saved it, an undo…) — but never
+  // overwrite what's being typed: then this runs again once that's an edit (`settled`). With the
+  // caret in them, they're only redrawn if someone else changed them: left as they were, the next
+  // edit would be built from the old notes and undo that change.
   useEffect(() => {
     if (!slide) return
     if (dirty.current) void save() // the previous slide's last keystrokes
     let live = true
     void readNotesParagraphs(pres, slide).then((ps) => {
       if (!live) return
-      if (editor.current && document.activeElement === editor.current && shown.current === slide.id) return
+      const el = editor.current
+      const fingerprint = notesFingerprint(ps)
+      const editing = !!el && document.activeElement === el && shown.current === slide.id
+      if (editing && (dirty.current || commits.current > 0 || fingerprint === known.current)) return
+      // The selection is kept: at the same text, moved along if the change was before it.
+      const sel = window.getSelection()
+      const inside = editing && sel?.anchorNode && sel.focusNode && el.contains(sel.anchorNode) && el.contains(sel.focusNode)
+      const at = inside ? readParagraphsAt(el, [[sel.anchorNode!, sel.anchorOffset], [sel.focusNode!, sel.focusOffset]]) : null
+      const scroll = el?.scrollTop ?? 0
       base.current = ps
       shown.current = slide.id
+      known.current = fingerprint
       savedText.current = notesText(ps)
       setText(savedText.current)
       render()
       setTyping(session.key, null)
+      if (editing) el.scrollTop = scroll
+      if (at && sel) {
+        const was = at.paragraphs.map((p) => paragraphsText([p]))
+        const now = ps.map((p) => notesText([p]))
+        const [a, f] = at.positions.map((p) => p && domPointAt(el!, movedPoint(was, now, p)))
+        if (a && f) sel.setBaseAndExtent(a[0], a[1], f[0], f[1])
+      }
     })
     return () => {
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pres, slide?.id, session.version])
+  }, [pres, slide?.id, session.version, settled])
 
   // The editor mounts when the panel opens; save on unmount.
   useEffect(() => {
@@ -318,6 +352,7 @@ export function NotesPane({ session }: { session: DeckSession }) {
     // The step undone was elsewhere (a slide edit): the notes are as they were — leave them be.
     if (was && xml(ps) === xml(was)) return
     base.current = ps
+    known.current = notesFingerprint(ps)
     savedText.current = notesText(ps)
     setText(savedText.current)
     render()

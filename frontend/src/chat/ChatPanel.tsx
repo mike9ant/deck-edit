@@ -33,6 +33,7 @@ import { useTextEditTick } from '../viewers/textEdits'
 import { PosturePopover } from './PosturePopover'
 import { ConversationsPanel } from './ConversationsPanel'
 import { APPROVAL_MODES, FALLBACK_MODELS, chatPosture, fastSupported, turnPostureLabel } from './posture'
+import { fastResendCost } from './fastPrice'
 import { api } from '../api/client'
 import { MAX_IMAGES, dragHasFiles, maxImageEdgeFor, prepareImage, splitImageFiles, type PendingImage } from './imageAttachments'
 
@@ -675,13 +676,13 @@ function TurnViewInner({ chat, turn, draft, isLast }: { chat: Chat; turn: Turn; 
  * Asked when a message would re-send a big conversation on a cold cache: split (summary + fresh
  * conversation) or continue as is. The message waits in the composer meanwhile.
  */
-function SplitBadge({ cache, fast, onSplit, onContinue, onCancel }: { cache: CacheCheck; fast: boolean; onSplit(): void; onContinue(): void; onCancel(): void }) {
+function SplitBadge({ cache, fast, cost, onSplit, onContinue, onCancel }: { cache: CacheCheck; fast: boolean; cost: string | null; onSplit(): void; onContinue(): void; onCancel(): void }) {
   return (
     <div className="mb-2 rounded-lg border border-sky-200 bg-sky-50 p-2.5 text-xs text-sky-950">
       <div className="flex items-center gap-1.5 font-medium"><Scissors size={13} /> Split this conversation?</div>
       <p className="mt-1 leading-snug">
-        It's {fmtTokens(cache.contextTokens)} tokens, and its cache has expired{cache.reason ? ` (${cache.reason})` : ''}: continuing re-sends all of it and writes it to the cache again{fast ? ' — at fast-mode rates' : ''}.
-        Splitting summarizes it {cache.previousWarm ? 'with the same model, from its still-warm cache' : 'with Sonnet'} and continues in a fresh conversation that starts from the summary and the last few turns — your message goes there.
+        It's {fmtTokens(cache.contextTokens)} tokens, and its cache has expired{cache.reason ? ` (${cache.reason})` : ''}: continuing re-sends all of it and writes it to the cache again{cost ? `, ~= ${cost} at fast-mode rates; splitting` : `${fast ? ' — at fast-mode rates' : ''}. Splitting`}
+        {' '}summarizes it {cache.previousWarm ? 'with the same model, from its still-warm cache' : 'with Sonnet'} and continues in a fresh conversation that starts from the summary and the last few turns — your message goes there.
       </p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         <button className="btn-primary px-2.5 py-1" onClick={onSplit}><Scissors size={12} /> Split &amp; continue</button>
@@ -716,8 +717,9 @@ function useCacheCheck(chat: Chat, running: boolean): CacheCheck | null {
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
 
-/** Tokens for every turn; dollars only when the turn was billed to the API key —
- *  on a Claude subscription the CLI's dollar figure is notional, so it's not shown. */
+/** Tokens for every turn; dollars only when the turn was billed to the API key. On a Claude
+ *  subscription the CLI's dollar figure is notional, so it's not shown; fast mode there is paid
+ *  from usage credits, which is said without an amount. */
 /** "99% cached" — never 100% unless all of it was, never 0% if any was. */
 function cachedShare(cached: number, input: number): string {
   if (!input) return ''
@@ -746,6 +748,7 @@ function usageSummary(u: NonNullable<Turn['usage']>, split: boolean): string {
 function UsageLine({ turn }: { turn: Turn }) {
   const u = turn.usage
   const billed = turn.auth === 'key' && turn.costUsd != null && turn.costUsd > 0
+  const credits = turn.auth !== 'key' && !!turn.fast
   if (!u && !billed) return null
   // Turns since the split was recorded: cache reads vs writes, and whether the turn started cold.
   const split = u?.cacheRead != null && u.cacheWrite != null
@@ -764,7 +767,7 @@ function UsageLine({ turn }: { turn: Turn }) {
           ? `started ${u.firstWrite! > u.firstRead ? 'cold' : 'warm'} (first call read ${u.firstRead.toLocaleString()}, wrote ${u.firstWrite!.toLocaleString()})`
           : '',
         c ? `predicted ${c.cold ? `cold${c.reason ? ` — ${c.reason}` : ''}` : 'warm'}` : '',
-        billed ? 'billed to the API key' : turn.auth === 'key' ? '' : 'on your Claude subscription (no per-token charge)',
+        billed ? 'billed to the API key' : turn.auth === 'key' ? '' : credits ? 'fast mode: replies at fast speed are paid from your Claude usage credits, not your plan' : 'on your Claude subscription (no per-token charge within your plan limits)',
       ].filter(Boolean).join(' · ')
     : 'Billed to the API key'
   return (
@@ -772,6 +775,7 @@ function UsageLine({ turn }: { turn: Turn }) {
       {startedCold && <span className="mr-1 inline-flex items-center gap-0.5 text-sky-700"><Snowflake size={10} /> cold start ·</span>}
       {u && usageSummary(u, split)}
       {billed && <span className="ml-1 font-medium text-ink-2">· ${turn.costUsd!.toFixed(3)}</span>}
+      {credits && <span className="ml-1 font-medium text-ink-2">· ⚡ usage credits</span>}
     </div>
   )
 }
@@ -973,7 +977,10 @@ function ComposerInner({ chat }: { chat: Chat }) {
   useEffect(() => { setSplitNext(false); setAskSplit(false) }, [chat.id])
   // Only worth raising where tokens are billed at API prices: an API key, or fast mode. On a
   // subscription at normal speed a long or cold conversation costs nothing extra.
-  const apiPriced = posture.auth === 'key' || (!!posture.fast && fastSupported(posture.model ?? ''))
+  const fastNext = !!posture.fast && fastSupported(posture.model ?? '', models)
+  const apiPriced = posture.auth === 'key' || fastNext
+  /** In fast mode on a cold cache: what re-sending the conversation costs (null if the price isn't known). */
+  const coldCost = fastNext && cache?.cold ? fastResendCost(posture.model ?? '', models, cache) : null
   const longChat = apiPriced && !!cache && cache.contextTokens >= cache.threshold
   // AI Agent → Continue in a Fresh Conversation (desktop menu): as the Split chip, when it's offered.
   useMenuActions(() => ({ 'split-chat': { enabled: longChat && !running && !splitNext && !askSplit, run: () => setSplitNext(true) } }))
@@ -1071,7 +1078,7 @@ function ComposerInner({ chat }: { chat: Chat }) {
         </div>
       )}
       {askSplit && cache && (
-        <SplitBadge cache={cache} fast={!!posture.fast} onSplit={() => void submit('split')} onContinue={() => void submit('continue')} onCancel={() => setAskSplit(false)} />
+        <SplitBadge cache={cache} fast={fastNext} cost={coldCost} onSplit={() => void submit('split')} onContinue={() => void submit('continue')} onCancel={() => setAskSplit(false)} />
       )}
       {(openNotes.length > 0 || otherNotes > 0 || edits > 0 || (longChat && !askSplit)) && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
@@ -1084,11 +1091,11 @@ function ComposerInner({ chat }: { chat: Chat }) {
             <span
               className={clsx('flex items-center gap-1 rounded px-1.5 py-0.5', cache.cold ? 'bg-sky-50 text-sky-900' : 'bg-paper')}
               title={cache.cold
-                ? `The provider's prompt cache for this conversation has expired (${cache.reason ?? 'cold'}; cache lifetime ${Math.round(cache.ttlSecs / 60)} min${cache.ttlLearned ? ', learned from your turns' : ', assumed'}). The next message re-sends all ${cache.contextTokens.toLocaleString()} tokens and writes them to the cache again — the costly kind of turn, twice so in fast mode.${cache.previousWarm ? ' Its earlier cache is still warm, so a split now is cheap (the summary is a cache read).' : ''}`
+                ? `The provider's prompt cache for this conversation has expired (${cache.reason ?? 'cold'}; cache lifetime ${Math.round(cache.ttlSecs / 60)} min${cache.ttlLearned ? ', learned from your turns' : ', assumed'}). The next message re-sends all ${cache.contextTokens.toLocaleString()} tokens and writes them to the cache again — the costly kind of turn, twice so in fast mode.${coldCost ? ' The estimate is that cache write at list prices; your message, the reply and further model calls are extra.' : ''}${cache.previousWarm ? ' Its earlier cache is still warm, so a split now is cheap (the summary is a cache read).' : ''}`
                 : `This conversation is ${cache.contextTokens.toLocaleString()} tokens: every message re-sends all of it (cheaply while cached, but slower and more costly as it grows).`}
             >
               {cache.cold ? <Snowflake size={11} /> : null}
-              {cache.cold ? `Cold: next message re-sends ${fmtTokens(cache.contextTokens)} tokens${cache.reason ? ` (${cache.reason})` : ''}` : `Long conversation: ${fmtTokens(cache.contextTokens)} tokens`}
+              {cache.cold ? `Cold: next message re-sends ${fmtTokens(cache.contextTokens)} tokens${coldCost ? ` ~=${coldCost}` : ''}${cache.reason ? ` (${cache.reason})` : ''}` : `Long conversation: ${fmtTokens(cache.contextTokens)} tokens`}
               <button
                 className="ml-1 flex items-center gap-0.5 rounded border border-current/20 bg-white px-1 font-medium hover:bg-white/60"
                 title="Continue in a fresh conversation that starts from a summary of this one (and its last few turns)"
