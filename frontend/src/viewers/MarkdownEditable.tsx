@@ -41,7 +41,7 @@ import remarkGfm from 'remark-gfm'
 import { useApp } from '../store/appStore'
 import { rebase } from './textMerge'
 import { findQuote, type QuoteMark, type TextSelection } from './TextEditor'
-import { domRangeOf } from './textRanges'
+import { domRangesOf } from './textRanges'
 import { useNotes } from '../store/notesStore'
 import { NotePopover } from '../notes/NotePins'
 import { DocHistory } from './docHistory'
@@ -207,6 +207,70 @@ function caretAt(x: number, y: number): Range | null {
   const r = document.createRange()
   r.setStart(p.offsetNode, p.offset)
   return r
+}
+
+/** Where each line of `src` starts (for many line lookups: `lineAt`). */
+export function lineStarts(src: string): number[] {
+  const out = [0]
+  for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) out.push(i + 1)
+  return out
+}
+
+/** The line (1-based) a source offset is on. */
+export function lineAt(starts: number[], offset: number): number {
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (starts[mid] <= offset) lo = mid
+    else hi = mid - 1
+  }
+  return lo + 1
+}
+
+/**
+ * The Markdown source offset of a point in the rendered text, from what rehypeSourceText tagged: exact
+ * in a text run, inline code or a fenced code block; else the start of its block. Undefined if untagged.
+ */
+export function sourceOffsetOf(src: string, node: Node, off: number): number | undefined {
+  const TAGGED = '[data-s], [data-cs], [data-hs], [data-bs]'
+  const el = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(TAGGED)
+  if (!el) {
+    // A point between blocks (the article itself, at a child index): the start of the block there.
+    const child = node instanceof Element ? (node.childNodes[off] ?? node.childNodes[off - 1]) : null
+    const next = child instanceof HTMLElement ? (child.matches(TAGGED) ? child : child.querySelector<HTMLElement>(TAGGED)) : null
+    if (!next || next === node) return undefined
+    const at = Number(next.dataset.s ?? next.dataset.cs ?? next.dataset.hs ?? next.dataset.bs)
+    return Number.isFinite(at) ? at : undefined
+  }
+  const d = el.dataset
+  const inside = () => textOffset(el, node, off)
+  if (d.s != null && d.e != null) {
+    const s = Number(d.s)
+    const e = Number(d.e)
+    const map = runSourceMap(src, s, e, d.v ?? '')
+    const i = inside()
+    return map?.length ? map[Math.min(i, map.length - 1)] : Math.min(s + i, e)
+  }
+  if (d.cs != null && d.ce != null) return Math.min(inlineCodeTextStart(src, Number(d.cs), Number(d.ce)) + inside(), Number(d.ce))
+  if (el.tagName === 'PRE' && d.hs != null && d.he != null) return codeBlockSourcePos(src, Number(d.hs), Number(d.he), inside()) ?? Number(d.hs)
+  const at = Number(d.hs ?? d.bs)
+  return Number.isFinite(at) ? at : undefined
+}
+
+/** The Markdown source line (1-based) of a point in the rendered text (`starts`: lineStarts(src), for many lookups). */
+export function sourceLineOf(src: string, node: Node, off = 0, starts = lineStarts(src)): number | undefined {
+  const at = sourceOffsetOf(src, node, off)
+  return at == null ? undefined : lineAt(starts, at)
+}
+
+/** Where a note's quote is shown: of the places it occurs, the one nearest its line in the source. */
+export function quoteRange(root: HTMLElement, src: string, quote: string, line?: number): Range | null {
+  const found = domRangesOf(root, quote)
+  if (found.length < 2 || line == null) return found[0] ?? null
+  const starts = lineStarts(src)
+  const away = (r: Range) => Math.abs((sourceLineOf(src, r.startContainer, r.startOffset, starts) ?? Infinity) - line)
+  return found.reduce((best, r) => (away(r) < away(best) ? r : best))
 }
 
 function contextOf(el: HTMLElement): RunContext {
@@ -776,9 +840,34 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
         recordPos()
         const t = r.collapsed ? '' : sel!.toString().trim()
         const src = rendered.current
-        const at = t ? findQuote(src, t) ?? findQuote(src, t.split('\n')[0]) : null
-        const line = at ? src.slice(0, at.from).split('\n').length : 1
-        onSelectionRef.current?.(t ? { text: t, fromLine: line, toLine: line + (at ? src.slice(at.from, at.to).split('\n').length - 1 : 0) } : null)
+        // Its lines: where its ends are in the source (exact — the same text elsewhere doesn't matter);
+        // else (untagged text) where the text is found, nearest the selection.
+        const starts = lineStarts(src)
+        const offset = (node: Node, off: number) => {
+          try {
+            return sourceOffsetOf(src, node, off)
+          } catch (e) {
+            console.warn('note selection: no source position', e)
+            return undefined
+          }
+        }
+        const a = t ? offset(r.startContainer, r.startOffset) : undefined
+        const b = t ? offset(r.endContainer, r.endOffset) : undefined
+        let lines: { fromLine: number; toLine: number } | null = null
+        if (a != null) {
+          const from = lineAt(starts, a)
+          lines = { fromLine: from, toLine: b != null && b > a ? Math.max(from, lineAt(starts, b - 1)) : from }
+        } else if (t) {
+          // No exact position for its start: search near what is known — its end, else the block it's
+          // in — never from the top (the same words earlier in the file would win).
+          const near = b ?? offset(r.commonAncestorContainer, 0)
+          const line = near != null ? lineAt(starts, near) : undefined
+          if (near == null) console.warn('note selection: no source position near', r.startContainer, r.endContainer)
+          const at = findQuote(src, t, line) ?? findQuote(src, t.split('\n')[0], line)
+          const from = at ? lineAt(starts, at.from) : (line ?? 1)
+          lines = { fromLine: from, toLine: at ? lineAt(starts, Math.max(at.from, at.to - 1)) : from }
+        }
+        onSelectionRef.current?.(t && lines ? { text: t, ...lines } : null)
       }
       if (!editable || !r || r.collapsed || !articleRef.current?.contains(r.commonAncestorContainer)) return setBar(null)
       const host = hostOf(r.startContainer)
@@ -886,7 +975,7 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
     const reg = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
     const H = (globalThis as { Highlight?: new (...r: Range[]) => unknown }).Highlight
     if (!reg || !H || !articleRef.current) return
-    const ranges = marks.map((m) => domRangeOf(articleRef.current!, m.quote)).filter((r): r is Range => !!r)
+    const ranges = marks.map((m) => quoteRange(articleRef.current!, source, m.quote, m.line)).filter((r): r is Range => !!r)
     reg.set('note-quote', new H(...ranges))
     return () => { reg.delete('note-quote') }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -906,7 +995,7 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
       const ar = art.getBoundingClientRect()
       const placed: { key: string; id?: string; top: number; left: number; label: string; title: string; quote: string }[] = []
       marks.forEach((m, i) => {
-        const r = domRangeOf(art, m.quote) ?? domRangeOf(art, m.quote.split('\n').map((l) => l.trim()).find(Boolean) ?? '')
+        const r = quoteRange(art, source, m.quote, m.line) ?? quoteRange(art, source, m.quote.split('\n').map((l) => l.trim()).find(Boolean) ?? '', m.line)
         const rect = r?.getClientRects()[0]
         if (!rect) return
         const top = rect.top - wr.top + (rect.height - 16) / 2

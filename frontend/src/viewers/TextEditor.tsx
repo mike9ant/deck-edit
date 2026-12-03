@@ -199,16 +199,36 @@ class NoteBadge extends WidgetType {
   }
 }
 
-/** Where `quote` occurs in `doc`, preferring the occurrence nearest `line`. */
+/**
+ * Of the places in `doc` (in order, as offsets), the one on the line nearest `line` — every one is
+ * looked at (a word can occur hundreds of times), its line counted on from the previous one.
+ */
+function nearestLine(doc: string, places: Iterable<number>, line: number): number | null {
+  let best: { at: number; d: number } | null = null
+  let ln = 1
+  let from = 0
+  for (const at of places) {
+    for (let k = doc.indexOf('\n', from); k >= 0 && k < at; k = doc.indexOf('\n', k + 1)) ln++
+    from = at
+    const d = Math.abs(ln - line)
+    if (!best || d < best.d) best = { at, d }
+    if (ln > line) break // further ones are only further away
+  }
+  return best?.at ?? null
+}
+
+function* indexesOf(s: string, q: string) {
+  for (let i = s.indexOf(q); i >= 0; i = s.indexOf(q, i + 1)) yield i
+}
+
+/** Where `quote` occurs in `doc`, preferring the occurrence nearest `line` (else the first). */
 export function findQuote(doc: string, quote: string, line?: number): { from: number; to: number } | null {
   if (!quote) return null
-  let best: { from: number; d: number } | null = null
-  for (let i = doc.indexOf(quote), n = 0; i >= 0 && n < 200; i = doc.indexOf(quote, i + 1), n++) {
-    const at = doc.slice(0, i).split('\n').length
-    const d = line ? Math.abs(at - line) : n
-    if (!best || d < best.d) best = { from: i, d }
+  const first = doc.indexOf(quote)
+  if (first >= 0) {
+    const at = line ? nearestLine(doc, indexesOf(doc, quote), line) ?? first : first
+    return { from: at, to: at + quote.length }
   }
-  if (best) return { from: best.from, to: best.from + quote.length }
   // A quote selected in the formatted Markdown view: the source has line breaks, `> ` and `*`
   // where the rendered text doesn't. Match ignoring whitespace and Markdown markers.
   const skip = /[\s*_`~>#]/
@@ -221,8 +241,17 @@ export function findQuote(doc: string, quote: string, line?: number): { from: nu
     }
   }
   const q = [...quote].filter((c) => !skip.test(c)).join('')
-  const i = q ? squeezed.indexOf(q) : -1
-  return i >= 0 ? { from: map[i], to: map[i + q.length - 1] + 1 } : null
+  if (!q) return null
+  const i0 = squeezed.indexOf(q)
+  if (i0 < 0) return null
+  // (The occurrence nearest `line` here too: a word repeated across the document.)
+  let i = i0
+  if (line) {
+    const starts = [...indexesOf(squeezed, q)]
+    const at = nearestLine(doc, starts.map((k) => map[k]), line)
+    i = starts.find((k) => map[k] === at) ?? i0
+  }
+  return { from: map[i], to: map[i + q.length - 1] + 1 }
 }
 
 const quoteMark = Decoration.mark({ class: 'cm-note-quote' })

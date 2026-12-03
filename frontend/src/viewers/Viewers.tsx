@@ -20,7 +20,7 @@ import { notesForSlide, useNotes, noteNumber } from '../store/notesStore'
 import { NotePins, actNowPrompt, type NoteDraft } from '../notes/NotePins'
 import { DrawLayer, NoteToolButton, SelectToolButton, pinFor, useEscapeEndsNoteMode } from '../notes/NoteDrawing'
 import { sendToAgent } from '../chat/sendToAgent'
-import { MarkdownEditable } from './MarkdownEditable'
+import { MarkdownEditable, quoteRange } from './MarkdownEditable'
 import { docHistory } from './docHistory'
 import { useReveal } from '../store/revealStore'
 import { requestEdit, useEditIntercept, useEditMode } from '../store/editGuard'
@@ -105,11 +105,12 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
   }
   const reveal = (quote: string, line?: number) => {
     if (mode === 'edit') return revealRef.current?.(quote, line)
-    // Formatted view: scroll the highlighted text into view.
-    const art = document.querySelector('.md-editable')
-    const w = art && document.createTreeWalker(art, NodeFilter.SHOW_TEXT)
-    const probe = quote.replace(/[*_`~]/g, '').split('\n')[0].slice(0, 40)
-    for (let n = w?.nextNode(); n; n = w!.nextNode()) if (n.textContent?.includes(probe)) return (n.parentElement as HTMLElement).scrollIntoView({ block: 'center' })
+    // Formatted view: scroll the highlighted text into view (where the note is, if the text repeats).
+    const art = document.querySelector<HTMLElement>('.md-editable')
+    if (!art) return
+    const src = current()
+    const r = quoteRange(art, src, quote, line) ?? quoteRange(art, src, quote.split('\n').map((l) => l.trim()).find(Boolean) ?? '', line)
+    r?.startContainer.parentElement?.scrollIntoView({ block: 'center' })
   }
   if (error && !doc) return <div className="p-6 text-sm text-red-700">{error}</div>
   if (!doc) return <Loading />

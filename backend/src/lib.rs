@@ -57,6 +57,22 @@ pub struct ServerConfig {
 }
 
 /// The repo checkout this was built from.
+/// How long the browser may keep the app's own files. The page (index.html, and anything else
+/// outside assets/) is checked again every time — without this, the desktop app's web view kept
+/// using a page from before a rebuild, and so the old code, for hours. Build files (assets/, named
+/// by a hash of their content) never change: kept for good. The API is left as it is.
+async fn cache_policy(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let path = req.uri().path();
+    let (api, assets) = (path.starts_with("/api/"), path.starts_with("/assets/"));
+    let mut res = next.run(req).await;
+    if !api && !res.headers().contains_key(header::CACHE_CONTROL) {
+        let policy = if assets && res.status().is_success() { "public, max-age=31536000, immutable" } else { "no-cache" };
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    }
+    res
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -159,6 +175,7 @@ pub async fn run_server(listener: std::net::TcpListener, config: ServerConfig, r
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(static_files)
+        .layer(axum::middleware::from_fn(cache_policy))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(axum::middleware::from_fn(local_only::guard))
         .with_state(state);

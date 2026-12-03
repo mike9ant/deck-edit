@@ -10,6 +10,7 @@
 #   ./run.sh desktop          Build the macOS app, install it as /Applications/Deck Edit.app and open it
 #   ./run.sh check            Type-check the server and the desktop app (this machine), no install
 #   ./run.sh check-windows    Type-check the server and desktop app for Windows (x86_64), from a Mac
+#   ./run.sh windows-installer  Build the Windows (x86_64) installer on this Mac → target/x86_64-pc-windows-msvc/release/bundle/nsis/
 #   ./run.sh release          Shareable build: universal app, signed + notarized, in a .dmg → release/
 #   ./run.sh push             Push main; bumps the patch version first when the commits are from a new day
 #
@@ -239,6 +240,36 @@ check_windows() {
   (cd "$ROOT" && PATH="$llvm_bin:$PATH" "$CARGO" check --target "$target" -p deck-edit-desktop)
 }
 
+# The Windows (x86_64) installer (NSIS), built on this Mac — Tauri's cross-compiling route ("possible
+# with caveats", less tested than building on Windows, as the CI job does). Not code-signed: Windows
+# SmartScreen warns about it. Needs Homebrew's nsis and llvm, and cargo-xwin, which downloads
+# Microsoft's C runtime and Windows SDK — by using it you accept Microsoft's license
+# (https://go.microsoft.com/fwlink/?LinkId=2086102). They're cached in ~/.cache/cargo-xwin.
+windows_installer() {
+  local target=x86_64-pc-windows-msvc
+  local llvm_bin
+  llvm_bin="$(brew --prefix llvm 2>/dev/null)/bin"
+  local missing=()
+  command -v makensis >/dev/null || missing+=("NSIS: brew install nsis")
+  [ -x "$llvm_bin/clang-cl" ] || missing+=("LLVM: brew install llvm")
+  command -v cargo-xwin >/dev/null || [ -x "$HOME/.cargo/bin/cargo-xwin" ] || missing+=("cargo-xwin: cargo install --locked cargo-xwin")
+  if [ ${#missing[@]} -gt 0 ]; then
+    warn "Missing — install first:"
+    printf '     %s\n' "${missing[@]}"
+    exit 1
+  fi
+  if ! rustup target list --installed 2>/dev/null | grep -q "^$target\$"; then
+    say "Adding the Rust target $target"
+    rustup target add "$target"
+  fi
+  build_frontend_app
+  say "Building the Windows installer (the first build downloads Microsoft's SDK and compiles everything — several minutes)"
+  (cd "$ROOT/desktop" && PATH="$llvm_bin:$HOME/.cargo/bin:$PATH" XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}" XWIN_ARCH=x86_64 \
+    npx --yes @tauri-apps/cli@2 build --runner cargo-xwin --target "$target" --bundles nsis)
+  local out="$ROOT/target/$target/release/bundle/nsis"
+  say "Installer: $(ls -t "$out"/*.exe | head -1)"
+}
+
 case "${1:-start}" in
   setup) setup ;;
   build) build_backend; build_frontend ;;
@@ -251,6 +282,7 @@ case "${1:-start}" in
   desktop) build_frontend_app; build_desktop; install_desktop ;;
   check) check ;;
   check-windows) check_windows ;;
+  windows-installer) windows_installer ;;
   release) release ;;
   push) push ;;
   stop) stop ;;
@@ -262,5 +294,5 @@ case "${1:-start}" in
       *) (cd "$ROOT" && "$CARGO" test -p deck-edit) && (cd "$FRONTEND" && npx vitest run) ;;
     esac
     ;;
-  *) echo "usage: ./run.sh [setup|start|build|dev|stop|logs|test [frontend|backend]|desktop|check|check-windows|release|push]"; exit 1 ;;
+  *) echo "usage: ./run.sh [setup|start|build|dev|stop|logs|test [frontend|backend]|desktop|check|check-windows|windows-installer|release|push]"; exit 1 ;;
 esac

@@ -166,6 +166,13 @@ fn main() {
             #[cfg(target_os = "macos")]
             menu_bar::poll_menu_state(window.clone());
 
+            // The page's address carries this build's stamp: a page the web view saved before (when the
+            // server didn't yet tell it to check again) is never used for a newer build.
+            let build = std::fs::metadata(dist.join("index.html"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             tauri::async_runtime::spawn(async move {
                 let config = ServerConfig { data_dir, frontend_dist: dist, provision_python: true };
@@ -176,7 +183,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 match ready_rx.await {
                     Ok(()) => {
-                        let url = format!("http://127.0.0.1:{port}/").parse().expect("valid localhost url");
+                        let url = format!("http://127.0.0.1:{port}/?build={build}").parse().expect("valid localhost url");
                         if let Err(e) = window.navigate(url) {
                             tracing::error!("failed to open the app page: {e}");
                         }
