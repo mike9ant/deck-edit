@@ -72,20 +72,147 @@ body { margin: 0; -webkit-font-smoothing: antialiased; }
 }
 /* Code: dark text on gray (the typography plugin's is near-white on dark, unreadable on the editing
    tint below). Inline code's gray replaces the backticks the plugin draws around it. */
-.md-editable pre {
+.md-editable pre,
+.md-diff pre {
   background-color: #f1f2f4;
   box-shadow: inset 0 0 0 1px #dfe1e6;
   color: theme('colors.ink');
 }
-.md-editable :not(pre) > code {
+.md-editable :not(pre) > code,
+.md-diff :not(pre) > code {
   border-radius: 4px;
   background-color: rgb(31 35 40 / 0.08);
   padding: 0.1em 0.3em;
   font-weight: 500;
 }
 .md-editable :not(pre) > code::before,
-.md-editable :not(pre) > code::after {
+.md-editable :not(pre) > code::after,
+.md-diff :not(pre) > code::before,
+.md-diff :not(pre) > code::after {
   content: none;
+}
+
+/* A Markdown file compared with another version, formatted (viewers/MarkdownDiff.tsx). */
+.md-diff .mdd-block {
+  border-radius: 3px;
+}
+.md-diff .mdd-block > :first-child {
+  margin-top: 0;
+}
+.md-diff .mdd-block > :last-child {
+  margin-bottom: 0;
+}
+.md-diff .mdd-block + .mdd-block {
+  margin-top: 1.1em;
+}
+/* Each list item is a block (a one-item list): items of a list stay close together. */
+.md-diff .mdd-li + .mdd-li {
+  margin-top: 0.3em;
+}
+.md-diff .mdd-li > ul,
+.md-diff .mdd-li > ol {
+  margin: 0;
+}
+.md-diff .mdd-add,
+.md-diff .mdd-del,
+.md-diff .mdd-edit,
+.md-diff .mdd-fmt {
+  margin-left: -0.6rem;
+  padding: 0.15rem 0 0.15rem 0.6rem;
+}
+.md-diff .mdd-add {
+  background-color: rgb(209 250 229 / 0.55);
+  box-shadow: inset 3px 0 0 rgb(16 185 129);
+}
+.md-diff .mdd-del {
+  background-color: rgb(254 226 226 / 0.5);
+  box-shadow: inset 3px 0 0 rgb(239 68 68);
+}
+.md-diff .mdd-del,
+.md-diff .mdd-del * {
+  color: rgb(185 28 28) !important;
+  text-decoration: line-through;
+  text-decoration-color: rgb(239 68 68 / 0.8);
+}
+.md-diff .mdd-edit {
+  box-shadow: inset 3px 0 0 rgb(245 158 11);
+}
+.md-diff .mdd-fmt {
+  box-shadow: inset 3px 0 0 rgb(245 158 11 / 0.5);
+}
+/* An edited code block, line by line (each line a block, so its tint runs the width of the code). */
+.md-diff pre.mdd-code .mdd-line {
+  display: block;
+  margin: 0 -1em;
+  padding: 0 1em;
+  min-width: max-content;
+}
+.md-diff pre.mdd-code .mdd-line-del {
+  background-color: rgb(254 226 226);
+  box-shadow: inset 3px 0 0 rgb(239 68 68);
+  color: rgb(185 28 28);
+  text-decoration: line-through;
+  text-decoration-color: rgb(239 68 68 / 0.7);
+}
+.md-diff pre.mdd-code .mdd-line-add {
+  background-color: rgb(209 250 229);
+  box-shadow: inset 3px 0 0 rgb(16 185 129);
+}
+/* An edited table, row by row (the bar on each row's first cell: rows draw no shadow of their own;
+   room for it before the text, in every row so the column stays straight). */
+.md-diff .mdd-table tr > :first-child {
+  padding-left: 0.6rem;
+}
+.md-diff tr.mdd-row-del > * {
+  background-color: rgb(254 226 226 / 0.7);
+  color: rgb(185 28 28);
+  text-decoration: line-through;
+  text-decoration-color: rgb(239 68 68 / 0.8);
+}
+.md-diff tr.mdd-row-del > :first-child {
+  box-shadow: inset 3px 0 0 rgb(239 68 68);
+}
+.md-diff tr.mdd-row-add > * {
+  background-color: rgb(209 250 229 / 0.7);
+}
+.md-diff tr.mdd-row-add > :first-child {
+  box-shadow: inset 3px 0 0 rgb(16 185 129);
+}
+.md-diff tr.mdd-row-edit > :first-child {
+  box-shadow: inset 3px 0 0 rgb(245 158 11);
+}
+.md-diff tr.mdd-row-fmt > :first-child {
+  box-shadow: inset 3px 0 0 rgb(245 158 11 / 0.5);
+}
+/* Removed words of an edited block, in place. */
+.md-diff [data-md-gone] {
+  color: rgb(220 38 38);
+  text-decoration: line-through;
+  text-decoration-color: rgb(239 68 68 / 0.8);
+  user-select: none;
+}
+::highlight(md-diff-added) {
+  background-color: rgb(167 243 208 / 0.85);
+}
+/* The Markdown tab's Keep / Revert on each change (viewers/TextEditor.tsx). */
+.cm-editor .cm-chunkButtons button.cm-md-change-reject,
+.cm-editor .cm-chunkButtons button.cm-md-change-accept {
+  margin-left: 4px;
+  border-radius: 4px;
+  border: 1px solid theme('colors.hair');
+  background: #fff;
+  padding: 0 6px;
+  font: 500 11px/18px ui-sans-serif, system-ui, sans-serif;
+  color: theme('colors.ink-2');
+  cursor: pointer;
+}
+.cm-editor .cm-chunkButtons button.cm-md-change-reject:hover {
+  border-color: rgb(252 165 165);
+  color: rgb(185 28 28);
+}
+.cm-editor .cm-chunkButtons button.cm-md-change-accept:hover {
+  border-color: rgb(110 231 183);
+  color: rgb(4 120 87);
 }
 .md-editable [data-md-block]:hover {
   outline-color: rgb(0 0 0 / 0.2);
@@ -130,6 +257,7 @@ body { margin: 0; -webkit-font-smoothing: antialiased; }
 
 /* See App.tsx: while a drag selects text, nothing floating may catch the pointer. */
 .drag-selecting .md-note-badge,
+.drag-selecting [data-link-tip],
 .drag-selecting [data-chat-badges],
 .drag-selecting [data-chat-selbtn] {
   pointer-events: none;

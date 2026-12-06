@@ -64,6 +64,9 @@ export const api = {
   },
   /** Back up the project folder now (before overwriting a file); returns the snapshot's id. */
   createSnapshot: (pid: string) => json<{ id: string }>('POST', `/projects/${pid}/snapshots`, {}),
+  /** The latest agent turn that changed `path` and whose backup is still kept (null: none). */
+  lastAgentChange: (pid: string, path: string) =>
+    json<{ snapshotId: string; from: string; at: string; chatTitle: string; turn: number } | null>('GET', `/projects/${pid}/agent-change?${q(path)}`),
   snapshotExists: (pid: string, snapshotId: string) => json<{ exists: boolean }>('GET', `/projects/${pid}/snapshots/${encodeURIComponent(snapshotId)}`),
   /** Put one file back as it was in a snapshot. */
   restoreSnapshotFile: (pid: string, snapshotId: string, path: string) => json('POST', `/projects/${pid}/snapshots/${encodeURIComponent(snapshotId)}/restore`, { path }),

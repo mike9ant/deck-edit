@@ -19,6 +19,7 @@ import { basicSetup } from 'codemirror'
 import { Annotation, Compartment, EditorState, Transaction, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
+import { unifiedMergeView } from '@codemirror/merge'
 import { markdown } from '@codemirror/lang-markdown'
 import { json } from '@codemirror/lang-json'
 import { python } from '@codemirror/lang-python'
@@ -268,8 +269,32 @@ const quoteDecorations = (marks: QuoteMark[]) =>
     return Decoration.set(decos, true)
   })
 
-export function CodeEditor({ path, doc, initialText, readOnly, onChange, onSave, onSelection, marks = [], revealRef, history }: {
+/**
+ * Changes marked against another version of the text (`original`): its removed lines shown in red
+ * between the lines, new text in green. With `controls`, each change gets Keep (stops marking it)
+ * and Revert (puts the old text back — an edit like any other).
+ */
+function changesAgainst(original: string | undefined, controls: boolean): Extension {
+  if (original == null) return []
+  const button = (type: 'reject' | 'accept', action: (e: MouseEvent) => void) => {
+    const b = document.createElement('button')
+    b.className = `cm-md-change-${type}`
+    b.textContent = type === 'reject' ? '↺ Revert' : 'Keep'
+    b.title = type === 'reject' ? 'Put the old text back' : 'Keep this change (stop marking it)'
+    b.onmousedown = (e) => e.preventDefault()
+    b.onclick = action
+    return b
+  }
+  // (Not allowInlineDiffs: a rewritten line shown inline is a jumble of old and new characters.)
+  return unifiedMergeView({ original, gutter: true, highlightChanges: true, mergeControls: controls ? button : false })
+}
+
+export function CodeEditor({ path, doc, initialText, readOnly, onChange, onSave, onSelection, marks = [], revealRef, history, original, controls = false }: {
   path: string
+  /** Another version of the text: the changes from it are marked (see `changesAgainst`). */
+  original?: string
+  /** With `original`: Keep / Revert on each change. */
+  controls?: boolean
   /** The file's shared undo history and cursor (see docHistory.ts). */
   history?: DocHistory
   doc: TextDocState
@@ -289,6 +314,9 @@ export function CodeEditor({ path, doc, initialText, readOnly, onChange, onSave,
   const view = useRef<EditorView | null>(null)
   const ro = useRef(new Compartment())
   const marksComp = useRef(new Compartment())
+  const changesComp = useRef(new Compartment())
+  const changesRef = useRef({ original, controls })
+  changesRef.current = { original, controls }
   const handlers = useRef({ onChange, onSave, onSelection })
   handlers.current = { onChange, onSave, onSelection }
   const marksRef = useRef(marks)
@@ -315,6 +343,7 @@ export function CodeEditor({ path, doc, initialText, readOnly, onChange, onSave,
     wraps(path) ? EditorView.lineWrapping : [],
     ro.current.of(editable(readOnlyRef.current)),
     marksComp.current.of(quoteDecorations(marksRef.current)),
+    changesComp.current.of(changesAgainst(changesRef.current.original, changesRef.current.controls)),
     EditorView.updateListener.of((u) => {
       historyRef.current?.sync(u.state, u.selectionSet && u.view.hasFocus)
       if (u.docChanged && !u.transactions.some((t) => t.annotation(fromDisk))) handlers.current.onChange(u.state.doc.toString())
@@ -364,6 +393,10 @@ export function CodeEditor({ path, doc, initialText, readOnly, onChange, onSave,
   useEffect(() => {
     view.current?.dispatch({ effects: ro.current.reconfigure(editable(readOnly)) })
   }, [readOnly])
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: changesComp.current.reconfigure(changesAgainst(original, controls)) })
+  }, [original, controls])
 
   const marksKey = JSON.stringify(marks)
   useEffect(() => {

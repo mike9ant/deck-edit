@@ -25,6 +25,7 @@ import { baseName, deletePaths, joinPath, movePaths, newFolder, parentOf, planMo
 import { MiddleEllipsis } from './MiddleEllipsis'
 import { NoteCountBadge } from '../notes/NoteCountBadge'
 import { useCompare } from '../deck/compareStore'
+import { openMdCompare } from '../viewers/mdCompareStore'
 
 const MOVE_TYPE = 'application/x-deckedit-paths'
 /** A second click on the selected item between these delays renames it (a faster one is a double-click). */
@@ -59,6 +60,9 @@ function visible(nodes: TreeNode[], open: Set<string>, out: TreeNode[] = []): Tr
 }
 
 const isDeck = (p: string) => /\.pptx$/i.test(p)
+const isMd = (p: string) => /\.(md|markdown)$/i.test(p)
+/** Two files that can be compared: two decks, or two Markdown files. */
+const comparable = (a: string, b: string) => a !== b && ((isDeck(a) && isDeck(b)) || (isMd(a) && isMd(b)))
 /** Half-width (px) of the dead band around a row's middle, where Move / Compare doesn't switch. */
 const ZONE_BAND = 14
 
@@ -184,7 +188,7 @@ export function FileTree() {
     dragging.current = paths
     // One deck: the browser's picture of the row is a snapshot (it can't show the drop's action, and
     // it covers the row under it) — show our own instead (DragGhost), with the action in it.
-    if (paths.length === 1 && isDeck(paths[0])) {
+    if (paths.length === 1 && (isDeck(paths[0]) || isMd(paths[0]))) {
       e.dataTransfer.setDragImage(BLANK_DRAG_IMAGE, 0, 0)
       setGhost(paths[0])
     }
@@ -244,10 +248,11 @@ export function FileTree() {
     setHover(null)
     setGhost(null)
     dragging.current = []
-    // A deck dropped on the right half of another deck: compare the two.
+    // A deck dropped on the right half of another deck (a Markdown file on another): compare the two.
     if (compareWith && e.dataTransfer.getData(MOVE_TYPE)) {
       e.preventDefault()
-      void useCompare.getState().openFiles(projectId, compareWith.from, compareWith.path)
+      if (isMd(compareWith.path)) void openMdCompare(projectId, compareWith.path, { kind: 'file', path: compareWith.from })
+      else void useCompare.getState().openFiles(projectId, compareWith.from, compareWith.path)
       return
     }
     // Rows dragged within the tree: move them.
@@ -306,7 +311,7 @@ export function FileTree() {
         const row = (e.target as HTMLElement | null)?.closest?.('[data-tree-path]') as HTMLElement | null
         const over = row?.getAttribute('data-tree-path') ?? ''
         const from = dragging.current.length === 1 ? dragging.current[0] : ''
-        if (internal && from && isDeck(from) && row?.getAttribute('data-kind') === 'file' && isDeck(over) && over !== from) {
+        if (internal && from && row?.getAttribute('data-kind') === 'file' && comparable(from, over)) {
           // Halves with a dead band around the middle: the side switches only when the pointer
           // clearly crosses over, never back and forth while it rests near the line.
           const r = row.getBoundingClientRect()

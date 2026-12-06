@@ -21,6 +21,8 @@ export interface Location {
   endLine?: number
   sheet?: string
   cell?: string
+  /** A Markdown heading, by its anchor (`plan.md#pricing`, as GitHub makes them: see `slugOf`). */
+  heading?: string
 }
 
 /** A link target as a project location, or null for web / mail / in-page links. */
@@ -51,6 +53,11 @@ export function parseLocation(href: string | undefined, projectFolder?: string):
     return loc
   }
   const eq = frag.indexOf('=')
+  // A plain anchor: a heading.
+  if (frag && eq < 0) {
+    loc.heading = frag
+    return loc
+  }
   const key = frag.slice(0, eq).toLowerCase()
   const v = frag.slice(eq + 1)
   if (key === 'slide') loc.slide = num(v)
@@ -66,8 +73,44 @@ export function parseLocation(href: string | undefined, projectFolder?: string):
 
 /** "slide 5", "page 3", "line 42", "Sheet1!B4" — for a link's tooltip. */
 export function locationLabel(loc: Location): string {
-  const at = loc.slide ? `slide ${loc.slide}` : loc.page ? `page ${loc.page}` : loc.line ? (loc.endLine && loc.endLine > loc.line ? `lines ${loc.line}–${loc.endLine}` : `line ${loc.line}`) : loc.cell ? (loc.sheet ? `${loc.sheet}!${loc.cell}` : loc.cell) : loc.sheet ?? ''
+  const at = loc.slide ? `slide ${loc.slide}` : loc.page ? `page ${loc.page}` : loc.line ? (loc.endLine && loc.endLine > loc.line ? `lines ${loc.line}–${loc.endLine}` : `line ${loc.line}`) : loc.cell ? (loc.sheet ? `${loc.sheet}!${loc.cell}` : loc.cell) : loc.sheet ?? (loc.heading ? `#${loc.heading}` : '')
   return at ? `${loc.path} · ${at}` : loc.path
+}
+
+/** A heading's anchor, as GitHub makes it: lower case, punctuation dropped, spaces as hyphens. */
+export function slugOf(text: string): string {
+  return text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')
+}
+
+/**
+ * The line (1-based) of the heading an anchor names in Markdown source (ATX `#` headings outside code
+ * fences; a repeated title's later ones are `title-1`, `title-2`… as on GitHub), or undefined.
+ */
+export function headingLine(src: string, anchor: string): number | undefined {
+  let want = anchor.toLowerCase()
+  try { want = decodeURIComponent(want) } catch { /* as written */ }
+  const seen = new Map<string, number>()
+  let fence: string | null = null
+  const lines = src.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    const f = l.match(/^\s{0,3}(`{3,}|~{3,})/)
+    if (f) {
+      if (!fence) fence = f[1][0]
+      else if (f[1][0] === fence) fence = null
+      continue
+    }
+    if (fence) continue
+    const h = l.match(/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/)
+    if (!h) continue
+    // Its text as shown: links as their text, no emphasis / code marks.
+    const text = h[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '')
+    const base = slugOf(text)
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    if ((n ? `${base}-${n}` : base) === want) return i + 1
+  }
+  return undefined
 }
 
 /** Every file path in the project tree. */
@@ -107,7 +150,7 @@ export const useReveal = create<RevealState>((set, get) => ({
     const path = resolvePath(loc.path, app.tree)
     if (!path) return app.toast(`Couldn't find ${loc.path} in this project.`, 'error')
     const at = { ...loc, path }
-    set({ pending: at.slide || at.page || at.line || at.sheet || at.cell ? { ...at, seq: ++seq } : null })
+    set({ pending: at.slide || at.page || at.line || at.sheet || at.cell || at.heading ? { ...at, seq: ++seq } : null })
     app.openFile(path)
   },
   take(path) {

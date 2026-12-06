@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { locationLabel, parseLocation, resolvePath } from '../revealStore'
+import { headingLine, locationLabel, parseLocation, resolvePath, slugOf } from '../revealStore'
 import type { TreeNode } from '../../api/types'
 
 describe('chat location links', () => {
@@ -44,5 +44,22 @@ describe('chat location links', () => {
     expect(resolvePath('Plan.md', tree)).toBe('docs/Plan.md') // the one file with that name
     expect(resolvePath('a.md', tree)).toBeNull() // two of them
     expect(resolvePath('missing.md', tree)).toBeNull()
+  })
+})
+
+describe('heading anchors', () => {
+  it('a plain anchor names a heading', () => {
+    expect(parseLocation('docs/plan.md#pricing-tiers')).toEqual({ path: 'docs/plan.md', heading: 'pricing-tiers' })
+    expect(locationLabel({ path: 'plan.md', heading: 'pricing' })).toBe('plan.md · #pricing')
+  })
+
+  it('slugs and finds headings as GitHub does', () => {
+    expect(slugOf('Pricing & Tiers (2026)!')).toBe('pricing--tiers-2026')
+    const src = '# Plan\n\n## Pricing\n\n```md\n## Pricing\n```\n\n## The **ROI** [model](x.md)\n\n## Pricing\n'
+    expect(headingLine(src, 'plan')).toBe(1)
+    expect(headingLine(src, 'pricing')).toBe(3)
+    expect(headingLine(src, 'the-roi-model')).toBe(9)
+    expect(headingLine(src, 'pricing-1')).toBe(11) // the second one (the one in the code block isn't a heading)
+    expect(headingLine(src, 'missing')).toBeUndefined()
   })
 })

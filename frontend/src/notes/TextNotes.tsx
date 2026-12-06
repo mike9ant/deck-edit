@@ -21,12 +21,26 @@ import type { TextSelection } from '../viewers/TextEditor'
 const linesOf = (s: TextSelection) => (s.fromLine === s.toLine ? `${s.fromLine}` : `${s.fromLine}–${s.toLine}`)
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
 
-export function TextNoteTools({ path, selection, onReveal }: { path: string; selection: TextSelection | null; onReveal(quote: string, line?: number): void }) {
+export function TextNoteTools({ path, selection, onReveal, ask }: {
+  path: string
+  selection: TextSelection | null
+  onReveal(quote: string, line?: number): void
+  /** "Note for AI" asked for elsewhere (the bar over a selection in the Formatted view): the note box, at that viewport point. */
+  ask?: { seq: number; at: { left: number; top: number } } | null
+}) {
   const all = useNotes((s) => s.notes)
   const notes = all.filter((n) => n.deck === path && n.quote)
   const open = notes.filter((n) => n.status === 'open').length
   const [draft, setDraft] = useState<TextSelection | null>(null)
+  const [draftAt, setDraftAt] = useState<{ left: number; top: number } | undefined>(undefined)
   const [list, setList] = useState(false)
+  useEffect(() => {
+    if (!ask || !selection) return
+    setDraft(selection)
+    setDraftAt(ask.at)
+    setList(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask?.seq])
   return (
     <div className="relative flex items-center gap-0.5" data-keep-selection>
       <button
@@ -34,7 +48,7 @@ export function TextNoteTools({ path, selection, onReveal }: { path: string; sel
         disabled={!selection}
         title={selection ? 'Add a note for the AI agent about the selected text' : 'Select some text to add a note for the AI agent about it'}
         onMouseDown={(e) => e.preventDefault() /* keep the selection */}
-        onClick={() => { setDraft(selection); setList(false) }}
+        onClick={() => { setDraft(selection); setDraftAt(undefined); setList(false) }}
       >
         <BotMessageSquare size={14} /> Note for AI
       </button>
@@ -51,6 +65,7 @@ export function TextNoteTools({ path, selection, onReveal }: { path: string; sel
           onPin={(text) => useNotes.getState().add({ deck: path, slideId: '', slideIndex: draft.fromLine, x: 0, y: 0, quote: draft.text, lines: linesOf(draft), text })}
           actNow={(note) => actNowPrompt(note, 'text')}
           onClose={() => setDraft(null)}
+          fixed={draftAt}
         />
       )}
       {list && <NotesList title="Notes on this file" notes={notes} onReveal={(n) => { setList(false); onReveal(n.quote!, n.slideIndex) }} onClose={() => setList(false)} />}

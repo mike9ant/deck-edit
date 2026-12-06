@@ -34,7 +34,8 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bold, Copy, FileCode, Italic } from 'lucide-react'
+import { Bold, BotMessageSquare, Copy, FileCode, Italic } from 'lucide-react'
+import { clickedLink, useLinkTip } from './LinkTip'
 import clsx from 'clsx'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -264,6 +265,15 @@ export function sourceLineOf(src: string, node: Node, off = 0, starts = lineStar
   return at == null ? undefined : lineAt(starts, at)
 }
 
+/** Room above the line at the top of a formatted view, when one opens at a line (also MarkdownDiff). */
+export const TOP_PAD = 12
+
+/** The scrolling element a view is in. */
+export function scrollerOf(el: HTMLElement | null): HTMLElement | null {
+  for (let s = el?.parentElement ?? null; s; s = s.parentElement) if (/(auto|scroll)/.test(getComputedStyle(s).overflowY)) return s
+  return null
+}
+
 /** Where a note's quote is shown: of the places it occurs, the one nearest its line in the source. */
 export function quoteRange(root: HTMLElement, src: string, quote: string, line?: number): Range | null {
   const found = domRangesOf(root, quote)
@@ -279,11 +289,19 @@ function contextOf(el: HTMLElement): RunContext {
   return /^h\d$/.test(tag) ? 'heading' : tag === 'td' || tag === 'th' ? 'cell' : 'text'
 }
 
-export function MarkdownEditable({ text, editable, onChange, onSelection, marks = [], history }: {
+export function MarkdownEditable({ text, editable, onChange, onSelection, marks = [], history, startLine, topLineRef, onFollowLink, onNote }: {
   text: string
   editable: boolean
   /** The file's undo history and cursor, shared with the Markdown tab (a private one if not given). */
   history?: DocHistory
+  /** Open with this line of the source at the top (instead of at the cursor): coming from the Changes view. */
+  startLine?: number
+  /** Set to a function giving the source line at the top of the view (for opening the next view there). */
+  topLineRef?: React.MutableRefObject<(() => number | null) | null>
+  /** Follow a link (its href as written): from its hover button, ⌘-click, or a click when not editable. */
+  onFollowLink?(href: string): void
+  /** "Note for AI" on the bar over a selection: a note about the selected text (the box opens at `at`, a viewport point). */
+  onNote?(at: { left: number; top: number }): void
   onChange(next: string): void
   /** The selected text (and its lines in the source), or null. */
   onSelection?(s: TextSelection | null): void
@@ -293,7 +311,8 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
   const [generation, setGeneration] = useState(0)
   const onSelectionRef = useRef(onSelection)
   onSelectionRef.current = onSelection
-  const [bar, setBar] = useState<{ x: number; y: number; kind: 'format' | 'copy'; bold: boolean; italic: boolean } | null>(null)
+  const [bar, setBar] = useState<{ x: number; y: number; left: number; bottom: number; kind: 'format' | 'copy'; bold: boolean; italic: boolean } | null>(null)
+  const linkTip = useLinkTip(onFollowLink)
   const articleRef = useRef<HTMLElement>(null)
   const pendingFormat = useRef<(Pos & { mark: Mark }) | null>(null)
   const restoreSel = useRef<Pos | null>(null)
@@ -874,7 +893,7 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
       const kind = host && host.isContentEditable && hostOf(r.endContainer) === host && !isCodeHost(host) ? 'format' : 'copy'
       const rect = r.getBoundingClientRect()
       const el = r.startContainer.parentElement
-      setBar({ x: rect.left + rect.width / 2, y: rect.top, kind, bold: !!el?.closest('strong'), italic: !!el?.closest('em') })
+      setBar({ x: rect.left + rect.width / 2, y: rect.top, left: rect.left, bottom: rect.bottom, kind, bold: !!el?.closest('strong'), italic: !!el?.closest('em') })
     }
     document.addEventListener('selectionchange', update)
     window.addEventListener('scroll', update, true)
@@ -889,9 +908,68 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
   // as a source position (measured on the final text — leaving saved any typing and re-rendered).
   useEffect(() => {
     hist.external(text)
-    if (hist.placed) placeCaret(hist.cursor(), 'center')
+    if (startLine != null) scrollToLine(startLine)
+    else if (hist.placed) placeCaret(hist.cursor(), 'center')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  /** The block (top-level, else any) starting last at or before a source offset. */
+  const blockAtSource = (pos: number): HTMLElement | null => {
+    let best: HTMLElement | null = null
+    for (const el of articleRef.current?.querySelectorAll<HTMLElement>('[data-bs]') ?? []) {
+      if (Number(el.dataset.bs) > pos) break
+      best = el
+    }
+    return best
+  }
+
+  /** Scroll so a line of the source is at the top (exact in text and code; else its block). */
+  const scrollToLine = (line: number) => {
+    const sc = scrollerOf(articleRef.current)
+    if (!sc) return
+    if (line <= 1) return void (sc.scrollTop = 0)
+    const src = rendered.current
+    const pos = lineStarts(src)[line - 1] ?? src.length
+    let top: number | undefined
+    const p = domPointAtSource(pos)
+    if (p) {
+      // The box of the character there (its last: WebKit adds one at the end of the line before when
+      // the character starts a line).
+      const r = document.createRange()
+      r.setStart(p.node, p.offset)
+      r.setEnd(p.node, Math.min(p.offset + 1, p.node.data.length))
+      const rects = r.getClientRects()
+      top = (rects[rects.length - 1] ?? p.node.parentElement?.getBoundingClientRect())?.top
+    }
+    top ??= blockAtSource(pos)?.getBoundingClientRect().top
+    if (top != null) sc.scrollTop += top - sc.getBoundingClientRect().top - TOP_PAD
+  }
+
+  // Where the view is, as a source line: the text at its top-left (exact in text and code), else the
+  // last block starting above its top.
+  useEffect(() => {
+    if (!topLineRef) return
+    const fn = () => {
+      const art = articleRef.current
+      const sc = scrollerOf(art)
+      if (!art || !sc) return null
+      if (sc.scrollTop < 4) return 1
+      const src = rendered.current
+      const starts = lineStarts(src)
+      const y = sc.getBoundingClientRect().top + TOP_PAD + 6
+      const c = caretAt(art.getBoundingClientRect().left + 40, y)
+      const at = c && art.contains(c.startContainer) ? sourceOffsetOf(src, c.startContainer, c.startOffset) : undefined
+      if (at != null) return lineAt(starts, at)
+      let line = 1
+      for (const el of art.querySelectorAll<HTMLElement>('[data-bs]')) {
+        if (el.getBoundingClientRect().top > y) break
+        line = lineAt(starts, Number(el.dataset.bs))
+      }
+      return line
+    }
+    topLineRef.current = fn
+    return () => { if (topLineRef.current === fn) topLineRef.current = null }
+  }, [topLineRef])
   useLayoutEffect(() => () => {
     const lp = lastPos.current
     const host = lp && hosts()[lp.block]
@@ -953,19 +1031,7 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
         const text = props['data-cs'] == null && typeof children === 'string' ? children.replace(/\n$/, '') : children
         return <code {...props}>{text}</code>
       },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      a({ node: _node, ...props }: any) {
-        return (
-          <a
-            {...props}
-            title={editable ? `${props.href} — ⌘-click to open` : props.href}
-            onClick={(e) => {
-              e.preventDefault() // a plain click edits the text; never navigate the app away
-              if (!editable || e.metaKey || e.ctrlKey) window.open(props.href, '_blank', 'noopener')
-            }}
-          />
-        )
-      },
+      // (Links: see the article's onClick and the hover button, LinkTip.tsx.)
     }
   }, [editable])
 
@@ -1038,8 +1104,31 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
             <button className="tool-btn h-6" title="Copy the Markdown source of the blocks the selection touches" onClick={() => void copySelection(true)}><FileCode size={13} /> Copy Markdown</button>
           </>
         )}
+        {onNote && (
+          <>
+            <div className="mx-0.5 my-1 w-px bg-hair" />
+            <button
+              className="tool-btn h-6"
+              title="Add a note for the AI agent about the selected text"
+              onClick={() => {
+                // The note box under the selection, from where it starts (above it, if there's no
+                // room below), kept within the document.
+                const W = 320
+                const H = 230
+                const min = (articleRef.current?.getBoundingClientRect().left ?? 0) + 8
+                const left = Math.max(min, Math.min(bar.left, window.innerWidth - W - 8))
+                const top = bar.bottom + 8 + H < window.innerHeight ? bar.bottom + 8 : Math.max(8, bar.y - 8 - H)
+                setBar(null)
+                onNote({ left, top })
+              }}
+            >
+              <BotMessageSquare size={13} /> Note for AI
+            </button>
+          </>
+        )}
       </div>
     )}
+    {linkTip.tip}
     <div ref={wrapRef} className="relative">
     {badges.map((b) => {
       const note = b.id ? allNotes.find((n) => n.id === b.id) : undefined
@@ -1062,6 +1151,15 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
       ref={articleRef}
       key={generation}
       className="md-editable prose prose-slate mx-auto max-w-3xl px-8 py-8 prose-headings:font-semibold prose-a:text-accent prose-table:text-sm"
+      {...linkTip.handlers}
+      // Links: a plain click edits their text (never navigates the app away); ⌘-click — or any click
+      // when not editable — follows them.
+      onClick={(e) => {
+        const href = clickedLink(e)
+        if (href == null) return
+        e.preventDefault()
+        if (!editable || e.metaKey || e.ctrlKey) linkTip.go(href)
+      }}
       onFocus={(e) => {
         const host = e.target as HTMLElement
         if (!host.isContentEditable || !host.hasAttribute('data-md-block') || snapshot.current?.host === host) return

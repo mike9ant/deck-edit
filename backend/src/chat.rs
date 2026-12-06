@@ -413,6 +413,7 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/snapshots/{sid}/file", get(snapshot_file))
         .route("/projects/{id}/snapshots", post(create_snapshot))
         .route("/projects/{id}/snapshots/{sid}", get(snapshot_exists))
+        .route("/projects/{id}/agent-change", get(last_agent_change))
         .route("/projects/{id}/snapshots/{sid}/restore", post(restore_snapshot_file))
 }
 
@@ -748,7 +749,7 @@ const INTERRUPTED_BEFORE_START: &str = "The app closed before the agent started 
 /// Every turn: places in project files are written as links (the app makes them clickable).
 /// Repeated here, near the message, because a long conversation's own unlinked replies outweigh
 /// the system prompt.
-const LINK_REMINDER: &str = "Links: write every slide, page, line or file of the project you mention as a markdown link, e.g. [Deck.pptx, slide 5](<Deck.pptx#slide=5>), [Report.pdf p. 3](<Report.pdf#page=3>), [notes.md line 12](<notes.md#line=12>), [Model.xlsx Sheet1!B4](<Model.xlsx#cell=Sheet1!B4>) — path relative to the project folder. The app makes them clickable links that open the file at that place; they work for these local files, so never say links aren't possible. In tables and lists too, and name the deck in each link (not \"same deck\").\n";
+const LINK_REMINDER: &str = "Links: write every slide, page, line or file of the project you mention as a markdown link, e.g. [Deck.pptx, slide 5](<Deck.pptx#slide=5>), [Report.pdf p. 3](<Report.pdf#page=3>), [notes.md line 12](<notes.md#line=12>), [Model.xlsx Sheet1!B4](<Model.xlsx#cell=Sheet1!B4>) — path relative to the project folder. A section or paragraph of a Markdown/text file too: link it to the line it starts on, e.g. [Pricing](<notes/plan.md#line=42>) (look the line up if you don't have it). The app makes them clickable links that open the file at that place; they work for these local files, so never say links aren't possible. In tables and lists too, and name the deck in each link (not \"same deck\").\n";
 
 /// The prompt for a turn (the user's text and the context block), and the ids of the notes it
 /// was given — the turn's notes (see `Turn::notes`).
@@ -894,6 +895,7 @@ Linking to places in the project (the user clicks a link to open the file there)
 - These links work for local files: the app makes them clickable. Never answer that there are no URLs or that links aren't possible — write the links.
 - If the path has spaces, put it in angle brackets: `[slide 5](<Investor Deck.pptx#slide=5>)`. Slide/page numbers are 1-based in the file's current order; line numbers are in the file's source text.
 - When listing several finds, link each one (e.g. a bullet per match). Keep ordinary web links as usual.
+- A section or paragraph of a Markdown or text file counts as a place too: when you mention one ("the Pricing section", "the paragraph on churn", a heading's title), link it to the line where it starts, with its title or a short description as the link text — `[Pricing](notes/plan.md#line=42)`; a whole section can be a range, `#line=42-60`. Take the line from a read of the file that showed line numbers (in this turn, or since the file last changed); if you don't have it, look it up first (e.g. `grep -n '^#' notes/plan.md` lists the headings with their lines) rather than leave the mention unlinked. After editing the file, use the lines as they are now.
 
 Be concise in chat: say what you changed (linked slide numbers), not how the code works."#
     )
@@ -1353,6 +1355,33 @@ struct PathQuery {
 /// Back up the project folder now — before the app overwrites a file (applying a review). Stored
 /// like a turn's backup (`<data>/backups/<project>/<snapshot>`).
 /// Whether a snapshot is still kept (e.g. the backup an applied review would be undone from).
+#[derive(Deserialize)]
+struct AgentChangeQuery {
+    path: String,
+}
+
+/// The latest agent turn in the project that changed (or moved) a file and isn't reverted, whose
+/// backup from before it is still kept — what "Show changes" compares the file with. Null if none.
+async fn last_agent_change(State(state): State<AppState>, AxPath(id): AxPath<String>, Query(q): Query<AgentChangeQuery>) -> Json<Value> {
+    let chats = state.chats.chats.lock().unwrap();
+    let mut best: Option<(String, Value)> = None;
+    for c in chats.values().filter(|c| c.project_id == id) {
+        for (i, t) in c.turns.iter().enumerate() {
+            let Some(sid) = t.snapshot_id.as_deref() else { continue };
+            if t.reverted.is_some() || best.as_ref().is_some_and(|(at, _)| *at >= t.started_at) {
+                continue;
+            }
+            let Some(ch) = t.changes.iter().find(|ch| ch.path == q.path && ch.restorable && (ch.kind == "modified" || ch.kind == "moved")) else { continue };
+            if !backups::exists(&state.data_dir, &id, sid) {
+                continue;
+            }
+            let from = ch.from.clone().unwrap_or_else(|| q.path.clone());
+            best = Some((t.started_at.clone(), json!({ "snapshotId": sid, "from": from, "at": t.started_at, "chatTitle": c.title, "turn": i + 1 })));
+        }
+    }
+    Json(best.map_or(Value::Null, |(_, v)| v))
+}
+
 async fn snapshot_exists(State(state): State<AppState>, AxPath((id, sid)): AxPath<(String, String)>) -> Result<Json<Value>> {
     Ok(Json(json!({ "exists": backups::exists(&state.data_dir, &id, &sid) })))
 }

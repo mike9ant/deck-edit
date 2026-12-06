@@ -28,6 +28,7 @@ import { flushDeckSaves, useDecks } from '../deck/deckStore'
 import { usePdfs } from '../pdf/pdfStore'
 import type { CacheCheck, Chat, FileChange, Note, Posture, Turn, TurnEvent } from '../api/types'
 import { useCompare } from '../deck/compareStore'
+import { openMdCompare } from '../viewers/mdCompareStore'
 import { buildTurnContext, pendingEditCount } from './turnContext'
 import { useTextEditTick } from '../viewers/textEdits'
 import { PosturePopover } from './PosturePopover'
@@ -521,13 +522,16 @@ function TurnViewInner({ chat, turn, draft, isLast }: { chat: Chat; turn: Turn; 
   }, [turn.events])
   const ctx = contextSummary(turn)
   const later = chat.turns.slice(chat.turns.indexOf(turn) + 1).some((t) => t.changes.length && !t.reverted)
-  // Decks this turn changed that can be compared with how they were before it (its backup).
-  const comparable = (c: FileChange) => !!turn.snapshotId && !turn.reverted && !turn.backupGone && c.restorable && (c.kind === 'modified' || c.kind === 'moved') && /\.pptx$/i.test(c.path)
+  // Decks and Markdown files this turn changed that can be compared with how they were before it (its backup).
+  const isMd = (p: string) => /\.(md|markdown)$/i.test(p)
+  const comparable = (c: FileChange) => !!turn.snapshotId && !turn.reverted && !turn.backupGone && c.restorable && (c.kind === 'modified' || c.kind === 'moved') && (/\.pptx$/i.test(c.path) || isMd(c.path))
   const compareDeck = (c: FileChange) => {
     const pid = useApp.getState().projectId
     if (!pid || !turn.snapshotId) return
     const n = chat.turns.indexOf(turn) + 1
-    void useCompare.getState().open(pid, c.path, { kind: 'snapshot', snapshotId: turn.snapshotId, path: c.from ?? c.path, label: `before turn ${n} of “${chat.title}”` })
+    const source = { kind: 'snapshot' as const, snapshotId: turn.snapshotId, path: c.from ?? c.path, label: `before turn ${n} of “${chat.title}”` }
+    if (isMd(c.path)) void openMdCompare(pid, c.path, source)
+    else void useCompare.getState().open(pid, c.path, source)
   }
   const [showEdits, setShowEdits] = useState(false)
   const models = useAgent((s) => s.models)
@@ -657,7 +661,7 @@ function TurnViewInner({ chat, turn, draft, isLast }: { chat: Chat; turn: Turn; 
               {comparable(c) && (
                 <button
                   className="flex shrink-0 items-center gap-1 rounded border border-hair bg-white px-1.5 py-px text-ink-2 hover:border-amber-300 hover:text-amber-800"
-                  title={`Compare ${c.path.split('/').pop()} with how it was before this turn — changes marked slide by slide`}
+                  title={`Compare ${c.path.split('/').pop()} with how it was before this turn — changes marked ${isMd(c.path) ? 'in the text' : 'slide by slide'}`}
                   onClick={() => compareDeck(c)}
                 >
                   <GitCompareArrows size={12} /> Compare

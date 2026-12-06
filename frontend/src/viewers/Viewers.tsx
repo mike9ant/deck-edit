@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Eye, EyeOff, ExternalLink, Loader2, Pencil } from 'lucide-react'
+import { Eye, EyeOff, ExternalLink, GitCompareArrows, Loader2, Pencil, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../api/client'
 import { useFileVersion } from '../store/fileVersions'
@@ -22,9 +22,14 @@ import { DrawLayer, NoteToolButton, SelectToolButton, pinFor, useEscapeEndsNoteM
 import { sendToAgent } from '../chat/sendToAgent'
 import { MarkdownEditable, quoteRange } from './MarkdownEditable'
 import { docHistory } from './docHistory'
-import { useReveal } from '../store/revealStore'
+import { headingLine, parseLocation, useReveal } from '../store/revealStore'
+import { linkKind, resolveLink } from './LinkTip'
 import { requestEdit, useEditIntercept, useEditMode } from '../store/editGuard'
 import { EditDisabledChip } from '../components/EditNotice'
+import { MarkdownDiff, type DiffPlace } from './MarkdownDiff'
+import { mdCompareKey, openMdCompare, useMdCompare, type MdCompare } from './mdCompareStore'
+import { WordCounts } from '../deck/CompareView'
+import { wordDiff } from '../deck/deckDiff'
 
 type MdMode = 'preview' | 'edit'
 const MD_MODE_KEY = 'deckedit-md-mode'
@@ -87,24 +92,65 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
   // view there (both views open at that cursor).
   const pendingReveal = useReveal((s) => s.pending)
   const [viewSeq, setViewSeq] = useState(0)
+  // A line for the Formatted view to go to: the one at the top of the view just left (switching
+  // between its Changes and editing), or a linked one (the Changes view goes there; editing opens at
+  // the cursor). Used by the view that mounts with it (or the Changes view, already open), then cleared.
+  const [place, setPlace] = useState<DiffPlace | null>(null)
+  useEffect(() => { if (place) setPlace(null) }, [place])
+  const topLineRef = useRef<(() => number | null) | null>(null)
+  const keepPlace = () => {
+    const line = topLineRef.current?.()
+    if (line != null) setPlace({ line, align: 'start', seq: Date.now() })
+  }
   useEffect(() => {
     if (!history || pendingReveal?.path !== path) return
     const loc = useReveal.getState().take(path)
-    if (!loc?.line) return
+    if (!loc) return
+    // A heading (`plan.md#pricing`): the line it's on.
+    const line = loc.line ?? (loc.heading ? headingLine(history.state.doc.toString(), loc.heading) : undefined)
+    if (!line) {
+      if (loc.heading) useApp.getState().toast(`No heading “${loc.heading}” in ${path}.`, 'error')
+      return
+    }
     const d = history.state.doc
-    const from = d.line(Math.min(loc.line, d.lines)).from
-    const to = d.line(Math.min(Math.max(loc.endLine ?? loc.line, loc.line), d.lines)).to
+    const from = d.line(Math.min(line, d.lines)).from
+    const to = d.line(Math.min(Math.max(loc.endLine ?? line, line), d.lines)).to
     history.setCursor(from, to)
     setViewSeq((n) => n + 1)
+    setPlace({ line, align: 'center', seq: Date.now() })
   }, [pendingReveal, history, path])
+  // Following a link in the file (the Formatted view's hover button, ⌘-click): a web link in the
+  // browser; else a project file there (relative to this file), `#…` alone a heading in this one.
+  const followLink = (href: string) => {
+    if (linkKind(href) === 'web') return void window.open(href, '_blank', 'noopener')
+    const loc = parseLocation(resolveLink(path, href))
+    if (loc) useReveal.getState().goTo(loc)
+  }
+  // "Note for AI" on the bar over a selection (Formatted view): the note box there.
+  const [noteAsk, setNoteAsk] = useState<{ seq: number; at: { left: number; top: number } } | null>(null)
   // A change that got past the intercept (a formatting button, say) while editing isn't on: not
   // saved — ask, and show the file as it is again.
   const guardedChange = (text: string) => {
     if (requestEdit()) return change(text)
     setViewSeq((n) => n + 1)
   }
+  // Compared with another version (the backup before an agent turn, another file): see mdCompareStore.
+  const cmpKey = mdCompareKey(pid, path)
+  const cmp = useMdCompare((s) => s.compares[cmpKey])
+  const isMd = /\.(md|markdown)$/i.test(path)
+  // The latest agent turn that changed this file (its backup still kept): offered as "Show changes".
+  const [agentChange, setAgentChange] = useState<AgentChange | null>(null)
+  useEffect(() => {
+    if (!isMd) return
+    let live = true
+    api.lastAgentChange(pid, path).then((r) => live && setAgentChange(r)).catch(() => {})
+    return () => { live = false }
+  }, [pid, path, isMd, doc?.rev])
+  const formatted = mode === 'preview'
   const reveal = (quote: string, line?: number) => {
     if (mode === 'edit') return revealRef.current?.(quote, line)
+    // The Changes view: go to the note's line.
+    if (cmp?.changes) return line != null && setPlace({ line, align: 'center', seq: Date.now() })
     // Formatted view: scroll the highlighted text into view (where the note is, if the text repeats).
     const art = document.querySelector<HTMLElement>('.md-editable')
     if (!art) return
@@ -121,7 +167,20 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
         {editOff && <EditDisabledChip />}
         <span className="truncate text-xs text-ink-3">{path}</span>
         <div className="ml-auto flex items-center gap-2 text-xs text-ink-3">
-          <TextNoteTools path={path} selection={selection} onReveal={reveal} />
+          {isMd && !cmp && agentChange && (
+            <button
+              className="flex shrink-0 items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-px text-[11px] text-amber-900 hover:bg-amber-100"
+              title={`Compare with how it was before turn ${agentChange.turn} of “${agentChange.chatTitle}” (${new Date(agentChange.at).toLocaleString()})`}
+              onClick={() => {
+                const line = formatted ? topLineRef.current?.() : null
+                void openMdCompare(pid, path, { kind: 'snapshot', snapshotId: agentChange.snapshotId, path: agentChange.from, label: `before turn ${agentChange.turn} of “${agentChange.chatTitle}”` })
+                  .then(() => line != null && setPlace({ line, align: 'start', seq: Date.now() }))
+              }}
+            >
+              <GitCompareArrows size={12} /> Changed by agent · Show changes
+            </button>
+          )}
+          <TextNoteTools path={path} selection={selection} onReveal={reveal} ask={noteAsk} />
           <StatusLabel status={status} changed={changed} />
           <button className="tool-btn" title="Open with the default app" onClick={() => void api.openExternal(pid, path)}><ExternalLink size={14} /> Open</button>
         </div>
@@ -131,12 +190,66 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
           The agent is working — its changes appear here as it saves. You can keep editing: your typing is merged with its changes.
         </div>
       )}
+      {cmp && (
+        <MdCompareBar
+          compare={cmp}
+          formatted={formatted}
+          text={current()}
+          onView={(v) => {
+            if (formatted && v.changes !== cmp.changes) keepPlace()
+            useMdCompare.getState().setView(cmpKey, v)
+          }}
+          onClose={() => {
+            if (formatted && cmp.changes) keepPlace()
+            useMdCompare.getState().close(cmpKey)
+          }}
+        />
+      )}
       <div ref={editorArea} className="flex min-h-0 flex-1 flex-col">
         {mode === 'edit' ? (
-          <CodeEditor key={`${viewSeq}:${editOff}`} path={path} doc={doc} initialText={current()} readOnly={editOff} onSelection={setSelection} marks={marks} revealRef={revealRef} onChange={guardedChange} onSave={() => void flush()} history={history} />
+          <CodeEditor
+            key={`${viewSeq}:${editOff}`}
+            path={path}
+            doc={doc}
+            initialText={current()}
+            readOnly={editOff || (!!cmp && !cmp.edit)}
+            original={cmp?.changes ? cmp.base : undefined}
+            controls={!!cmp?.edit && !editOff}
+            onSelection={setSelection}
+            marks={marks}
+            revealRef={revealRef}
+            onChange={guardedChange}
+            onSave={() => void flush()}
+            history={history}
+          />
+        ) : cmp?.changes ? (
+          <MarkdownDiff
+            before={cmp.base}
+            after={current()}
+            beforeLabel={cmp.label}
+            place={place}
+            topLineRef={topLineRef}
+            onFollowLink={followLink}
+            onType={editOff ? undefined : () => {
+              keepPlace()
+              useMdCompare.getState().setView(cmpKey, { changes: false, edit: true })
+            }}
+          />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <MarkdownEditable key={`${viewSeq}:${editOff}`} text={current()} editable={!editOff} onChange={guardedChange} onSelection={setSelection} marks={marks} history={history} />
+            <MarkdownEditable
+              key={`${viewSeq}:${editOff}`}
+              text={current()}
+              editable={!editOff}
+              onChange={guardedChange}
+              onSelection={setSelection}
+              marks={marks}
+              history={history}
+              startLine={place?.align === 'start' ? place.line : undefined}
+              topLineRef={topLineRef}
+              onFollowLink={followLink}
+              onNote={(at) => setNoteAsk({ seq: Date.now(), at })}
+            />
           </div>
         )}
       </div>
@@ -145,6 +258,61 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
 }
 
 /** Save state — "Saved" only once the file was actually changed (by the user or the agent). */
+/** What the latest agent turn that changed a file was, with its backup (GET /projects/{id}/agent-change). */
+export interface AgentChange {
+  snapshotId: string
+  /** The file's path in that backup (it may have been moved since). */
+  from: string
+  at: string
+  chatTitle: string
+  turn: number
+}
+
+/**
+ * Comparing with another version: what with, the words removed / added, and two toggles — Changes
+ * (the marks) and Edit, never both off. In the Markdown tab they can be on together (editing with
+ * the changes marked); in the Formatted view one or the other (its Changes view is read-only).
+ */
+function MdCompareBar({ compare, formatted, text, onView, onClose }: {
+  compare: MdCompare
+  formatted: boolean
+  text: string
+  onView(v: { changes: boolean; edit: boolean }): void
+  onClose(): void
+}) {
+  const counts = useMemo(() => wordDiff(compare.base, text), [compare.base, text])
+  const on = { changes: compare.changes, edit: formatted ? !compare.changes : compare.edit }
+  const flip = (t: 'changes' | 'edit') => {
+    if (formatted) return onView(t === 'changes' ? { changes: !on.changes, edit: on.changes } : { changes: on.edit, edit: !on.edit })
+    const next = { ...on, [t]: !on[t] }
+    if (!next.changes && !next.edit) next[t === 'changes' ? 'edit' : 'changes'] = true
+    onView(next)
+  }
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1 text-xs text-amber-950" data-md-compare-bar="">
+      <GitCompareArrows size={13} className="shrink-0 text-amber-700" />
+      <span className="min-w-0 truncate">Comparing with <b>{compare.label}</b></span>
+      <span className="shrink-0 text-[11px]"><WordCounts {...counts} /></span>
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 text-[11px]" role="group" aria-label="Compare view">
+        {(['changes', 'edit'] as const).map((t) => (
+          <button
+            key={t}
+            aria-pressed={on[t]}
+            className={clsx('rounded border px-1.5 py-px', on[t] ? 'border-ink bg-ink text-white' : 'border-hair bg-white text-ink-2 hover:bg-paper')}
+            title={t === 'changes'
+              ? `${on.changes ? 'Hide' : 'Show'} the changes: removed text struck through in red, new text in green.${formatted ? ' Read-only here — start typing to edit (edit with the changes marked in the Markdown tab).' : ''}`
+              : `${on.edit ? 'Stop editing' : 'Edit the text'}${formatted ? '' : ' — with Changes on, the changes stay marked (↺ Revert puts the old text back)'}`}
+            onClick={() => flip(t)}
+          >
+            {t === 'changes' ? 'Changes' : 'Edit'}
+          </button>
+        ))}
+      </div>
+      <button className="icon-btn h-5 w-5 shrink-0" title="Stop comparing" aria-label="Stop comparing" onClick={onClose}><X size={12} /></button>
+    </div>
+  )
+}
+
 function StatusLabel({ status, changed }: { status: SaveStatus; changed: boolean }) {
   if (status === 'saving') return <span className="flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Saving…</span>
   if (status === 'dirty') return <span>Unsaved…</span>
