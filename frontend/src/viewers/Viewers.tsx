@@ -116,9 +116,14 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
     const from = d.line(Math.min(line, d.lines)).from
     const to = d.line(Math.min(Math.max(loc.endLine ?? line, line), d.lines)).to
     history.setCursor(from, to)
+    // The Formatted view is re-opened there (given the range: on leaving, the view it replaces saves
+    // its own caret in the shared cursor — the link just clicked, say).
+    setRevealAt({ anchor: from, head: to })
     setViewSeq((n) => n + 1)
     setPlace({ line, align: 'center', seq: Date.now() })
   }, [pendingReveal, history, path])
+  const [revealAt, setRevealAt] = useState<{ anchor: number; head: number } | null>(null)
+  useEffect(() => { if (revealAt) setRevealAt(null) }, [revealAt])
   // Following a link in the file (the Formatted view's hover button, ⌘-click): a web link in the
   // browser; else a project file there (relative to this file), `#…` alone a heading in this one.
   const followLink = (href: string) => {
@@ -246,6 +251,7 @@ function TextDoc({ pid, path, mode, tools }: { pid: string; path: string; mode: 
               marks={marks}
               history={history}
               startLine={place?.align === 'start' ? place.line : undefined}
+              startAt={revealAt ?? undefined}
               topLineRef={topLineRef}
               onFollowLink={followLink}
               onNote={(at) => setNoteAsk({ seq: Date.now(), at })}

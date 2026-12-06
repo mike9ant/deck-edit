@@ -68,7 +68,7 @@ export function useLinkTip(follow?: (href: string) => void) {
       const rects = [...a.getClientRects()]
       const r = rects.find((x) => e.clientY >= x.top && e.clientY <= x.bottom) ?? rects[0] ?? a.getBoundingClientRect()
       const href = a.getAttribute('href')!
-      setTip((t) => (t?.href === href && Math.abs(t.top - r.bottom - 2) < 1 ? t : { href, left: r.left, top: r.bottom + 2 }))
+      setTip((t) => (t?.href === href && Math.abs(t.top - r.bottom - 6) < 1 ? t : { href, left: r.left, top: r.bottom + 6 }))
     },
     onMouseOut(e: React.MouseEvent<HTMLElement>) {
       const a = anchor(e.target)
@@ -80,14 +80,14 @@ export function useLinkTip(follow?: (href: string) => void) {
   const el = tip && (
     <div
       data-link-tip=""
-      className="fixed z-40 flex max-w-sm items-center gap-1.5 rounded-md border border-hair bg-white p-0.5 pr-2 text-xs shadow-lg"
+      className="fixed z-40 flex max-w-sm items-center gap-1 rounded-md border border-hair bg-white p-0.5 pr-1.5 text-[11px] shadow-lg"
       style={{ left: Math.max(4, Math.min(tip.left, window.innerWidth - 260)), top: tip.top }}
       onMouseEnter={cancel}
       onMouseLeave={hideSoon}
       onMouseDown={(e) => e.preventDefault() /* keep the focus and selection */}
     >
-      <button className="tool-btn h-6 font-medium text-accent" title={`Follow the link (⌘-click it): ${tip.href}`} onClick={() => go(tip.href)}>
-        {kind === 'section' ? <><ArrowDownToLine size={13} /> Go to section</> : kind === 'file' ? <><FileText size={13} /> Open file</> : <><ExternalLink size={13} /> Open in browser</>}
+      <button className="tool-btn h-5 gap-1 px-1.5 text-[11px] font-medium text-accent" title={`Follow the link (⌘-click it): ${tip.href}`} onClick={() => go(tip.href)}>
+        {kind === 'section' ? <><ArrowDownToLine size={12} /> Go to section</> : kind === 'file' ? <><FileText size={12} /> Open file</> : <><ExternalLink size={12} /> Open in browser</>}
       </button>
       <span className="min-w-0 truncate text-ink-3">{tip.href}</span>
     </div>

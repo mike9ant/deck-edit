@@ -289,13 +289,15 @@ function contextOf(el: HTMLElement): RunContext {
   return /^h\d$/.test(tag) ? 'heading' : tag === 'td' || tag === 'th' ? 'cell' : 'text'
 }
 
-export function MarkdownEditable({ text, editable, onChange, onSelection, marks = [], history, startLine, topLineRef, onFollowLink, onNote }: {
+export function MarkdownEditable({ text, editable, onChange, onSelection, marks = [], history, startLine, startAt, topLineRef, onFollowLink, onNote }: {
   text: string
   editable: boolean
   /** The file's undo history and cursor, shared with the Markdown tab (a private one if not given). */
   history?: DocHistory
   /** Open with this line of the source at the top (instead of at the cursor): coming from the Changes view. */
   startLine?: number
+  /** Open with this source range selected and in view (a link to a line or heading of the file). */
+  startAt?: { anchor: number; head: number }
   /** Set to a function giving the source line at the top of the view (for opening the next view there). */
   topLineRef?: React.MutableRefObject<(() => number | null) | null>
   /** Follow a link (its href as written): from its hover button, ⌘-click, or a click when not editable. */
@@ -908,7 +910,11 @@ export function MarkdownEditable({ text, editable, onChange, onSelection, marks 
   // as a source position (measured on the final text — leaving saved any typing and re-rendered).
   useEffect(() => {
     hist.external(text)
-    if (startLine != null) scrollToLine(startLine)
+    if (startAt) {
+      // (Not through the shared cursor: the view this one replaces saved its caret there on leaving.)
+      hist.setCursor(startAt.anchor, startAt.head)
+      placeCaret(startAt, 'center')
+    } else if (startLine != null) scrollToLine(startLine)
     else if (hist.placed) placeCaret(hist.cursor(), 'center')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
