@@ -13,6 +13,7 @@ import clsx from 'clsx'
 import { useDecks, deckKey, flushDeck, flushDeckSaves } from './deckStore'
 import { SlideRail } from './SlideRail'
 import { SlideEditor, type AlignKind, type FormatState, type NodeOrder, type SlideActions } from './SlideEditor'
+import { StepThroughButton } from './BuildView'
 import { FormatTools } from './FormatTools'
 import { NotesPane } from './NotesPane'
 import { FindBar, FindMarks, useFindShortcuts } from './FindBar'
@@ -285,7 +286,8 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
             {session.selection.length >= 2 && <AlignTools count={session.selection.length} onAlign={(k) => actions.current.align(k)} />}
           </>
         )}
-        <div className="ml-2 min-w-0 truncate whitespace-nowrap text-xs text-ink-3">
+        <StepThroughButton deckKey={key} slideIndex={session.slideIndex} />
+        <div className="ml-1 min-w-0 truncate whitespace-nowrap text-xs text-ink-3">
           Slide {session.slideIndex + 1} / {pres.slides.length}
           {session.selection.length > 0 && ` · ${session.selection.length} selected`}
         </div>

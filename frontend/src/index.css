@@ -58,6 +58,16 @@ body { margin: 0; -webkit-font-smoothing: antialiased; }
   overflow: visible !important;
 }
 
+/* Build steps (deck/BuildView.tsx): at a step, what isn't shown yet (or any more) — faded, still
+   editable; or hidden (its room kept, as in the slide show). */
+[data-slide-stage] [data-build-hidden] {
+  opacity: 0.16;
+  transition: opacity 120ms;
+}
+[data-slide-stage].build-hide [data-build-hidden] {
+  visibility: hidden;
+}
+
 /* The rendered slide must never show a text caret or selection unless it's being edited. */
 [data-slide-stage] [contenteditable='true'] { cursor: text; }
 [data-slide-stage] { user-select: none; }

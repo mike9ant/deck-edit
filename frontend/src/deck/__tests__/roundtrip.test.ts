@@ -55,7 +55,7 @@ describe.skipIf(!deckPath || !existsSync(deckPath))('pptx round trip', () => {
     expect(report.removedNotes).toEqual(['ppt/notesSlides/notesSlide5.xml'])
     expect(report.createdNotes.length).toBe(1)
     // Idempotent: a repaired package needs nothing more.
-    expect((await repairPackage(bytes)).report).toEqual({ removedNotes: [], createdNotes: [] })
+    expect((await repairPackage(bytes)).report).toEqual({ removedNotes: [], createdNotes: [], prunedAnimations: [] })
     writeFileSync(out, bytes)
 
     const a = await JSZip.loadAsync(original)

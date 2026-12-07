@@ -36,6 +36,8 @@ import { notesForSlide, useNotes } from '../store/notesStore'
 import { useApp } from '../store/appStore'
 import { requestEdit, useEditMode } from '../store/editGuard'
 import { api } from '../api/client'
+import { buildBadges, buildState } from './buildSteps'
+import { applyBuildState, badgeSpots, BuildBadges, BuildControl, useBuildView, useSlideBuild, useStepThrough, type BadgeSpot } from './BuildView'
 
 type Rect = { x: number; y: number; w: number; h: number }
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -164,6 +166,61 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
   const stageW = pres.width * scale
   const stageH = pres.height * scale
 
+  // Build steps (animations): the step in view (null: everything, for editing), what's hidden at it,
+  // and the click-number badges. A new slide starts at "All".
+  const slideVersion = session.slideVersions[slide.id] ?? session.version
+  // (Read by the slide's own version, as the thumbnails do: they share what's read.)
+  const build = useSlideBuild(key, pres, slide, session.slideVersions[slide.id] ?? 0)
+  // Stepping through the deck (BuildView useStepThrough): the step on this slide. Reaching another
+  // slide some other way (a thumbnail, the rail's arrows) while stepping: that slide at Start.
+  const stepAt = useStepThrough((s) => s.decks[key])
+  const setStepAt = (at: { step: number | 'last'; slide: number } | undefined) => useStepThrough.getState().set(key, at)
+  const stepping = !!stepAt
+  const clicks = build?.clicks ?? 0
+  const rawStep = !stepAt ? null : stepAt.slide === session.slideIndex ? stepAt.step : 0
+  const step = rawStep === 'last' ? (build === undefined ? null : clicks) : rawStep == null ? null : Math.min(rawStep, clicks)
+  useEffect(() => {
+    if (!stepAt) return
+    if (stepAt.slide !== session.slideIndex) setStepAt({ step: 0, slide: session.slideIndex })
+    else if (stepAt.step === 'last' && build !== undefined) setStepAt({ step: clicks, slide: session.slideIndex })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepAt, session.slideIndex, build, clicks])
+  const lastSlide = pres.slides.length - 1
+  const goSlide = (i: number, at: number | 'last') => {
+    setStepAt({ step: at, slide: i })
+    useDecks.getState().setSlide(key, i)
+  }
+  /** Forward: the next click; after the last, the next slide at Start. (Not stepping: start, at Start.) */
+  const stepNext = () => {
+    if (step == null) return setStepAt({ step: 0, slide: session.slideIndex })
+    if (step < clicks) return setStepAt({ step: step + 1, slide: session.slideIndex })
+    if (session.slideIndex < lastSlide) goSlide(session.slideIndex + 1, 0)
+  }
+  /** Back: the previous click; from Start, the previous slide at its last click. (Not stepping: start, at the last click.) */
+  const stepPrev = () => {
+    if (step == null) return setStepAt({ step: clicks, slide: session.slideIndex })
+    if (step > 0) return setStepAt({ step: step - 1, slide: session.slideIndex })
+    if (session.slideIndex > 0) goSlide(session.slideIndex - 1, 'last')
+  }
+  const stopStepping = () => setStepAt(undefined)
+  // Started from the toolbar: the keys go to the slide.
+  useEffect(() => {
+    if (stepping) stageRef.current?.focus({ preventScroll: true })
+  }, [stepping])
+  const buildView = useBuildView()
+  const atStep = useMemo(() => (build && step != null ? buildState(build, Math.min(step, build.clicks)) : null), [build, step])
+  const hideAtStep = buildView.hide && !!atStep
+  useLayoutEffect(() => {
+    const root = renderRef.current?.root()
+    if (root) applyBuildState(root, atStep)
+  }, [atStep, slideVersion, slide.id])
+  const [badges, setBadges] = useState<BadgeSpot[]>([])
+  useEffect(() => {
+    const root = renderRef.current?.root()
+    const stage = stageRef.current
+    setBadges(build && buildView.badges && root && stage ? badgeSpots(root, stage, buildBadges(build)) : [])
+  }, [build, buildView.badges, slideVersion, slide.id, stageW, stageH])
+
   const topIds = useMemo(() => new Set(slide.nodes.map((n) => n.id)), [slide, session.version])
   const nodeById = useCallback((id: string) => slide.nodes.find((n) => n.id === id), [slide, session.version])
   const nodeEl = (id: string) =>
@@ -198,7 +255,8 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
   const pickAt = (x: number, y: number, opts: { keepSelected?: boolean; cycle?: boolean } = {}): string | null => {
     const root = renderRef.current?.root()
     if (!root) return null
-    const stack = shapesAt(root, x, y, (id) => topIds.has(id))
+    // (At a build step with hidden things hidden, not faded, they can't be clicked.)
+    const stack = shapesAt(root, x, y, (id) => topIds.has(id) && !(hideAtStep && atStep?.hidden.has(id)))
     if (!stack.length) return null
     if (opts.cycle) return stack[(stack.findIndex((id) => selection.includes(id)) + 1) % stack.length]
     const shape = (id: string) => root.querySelector<HTMLElement>(`:scope > [data-pptx-node-id="${CSS.escape(id)}"]`)
@@ -926,6 +984,13 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
         return
       }
     }
+    // Stepping through the slides (nothing selected — then the arrows move what's selected, as ever):
+    // → / ↓ / Space / Page Down forward, ← / ↑ / Page Up back (either starts it); Esc stops it.
+    if (!selection.length && !mod && !e.altKey && !noteMode) {
+      if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); stepNext(); return }
+      if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) { e.preventDefault(); stepPrev(); return }
+      if (e.key === 'Escape' && stepping) { e.preventDefault(); stopStepping(); return }
+    }
     if (e.key === 'Escape') { setSelection(key, []); setNoteMode(false); setDraft(null); return }
     if ((e.key === 'Delete' || e.key === 'Backspace') && selection.length) { e.preventDefault(); void deleteSelection(); return }
     if (mod && e.key === 'c' && selection.length) { e.preventDefault(); void copySelection(); return }
@@ -1122,7 +1187,7 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
       <div
         ref={stageRef}
         tabIndex={0}
-        className={`relative shadow-lg outline-none ${noteMode ? 'cursor-crosshair' : ''}`}
+        className={`relative shadow-lg outline-none ${noteMode ? 'cursor-crosshair' : ''} ${hideAtStep ? 'build-hide' : ''}`}
         style={{ width: stageW, height: stageH }}
         onPointerDown={onPointerDown}
         onDoubleClick={onDoubleClick}
@@ -1168,6 +1233,7 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
             <div className="absolute border border-accent bg-accent/10" style={{ left: marquee.x * scale, top: marquee.y * scale, width: marquee.w * scale, height: marquee.h * scale }} />
           )}
         </div>
+        {badges.length > 0 && <BuildBadges spots={badges} step={step} />}
         {overlay?.(scale)}
         {drawing && <DrawLayer width={stageW} height={stageH} onStroke={addStroke} onTap={tapPin} />}
         <NotePins
@@ -1181,6 +1247,17 @@ export function SlideEditor({ session, noteMode, setNoteMode, showResolved, regi
         />
       </div>
       {dropHint && <div className="pointer-events-none absolute inset-3 rounded-xl border-2 border-dashed border-accent/60 bg-accent/5" />}
+      {(stepping || clicks > 0) && (
+        <BuildControl
+          build={build ?? null}
+          step={step}
+          slideNo={slideNo}
+          slides={pres.slides.length}
+          onPrev={stepPrev}
+          onNext={stepNext}
+          onAll={stopStepping}
+        />
+      )}
     </div>
   )
 }

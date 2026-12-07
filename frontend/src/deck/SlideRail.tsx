@@ -6,7 +6,7 @@
  */
 
 import { memo, useEffect, useRef, useState } from 'react'
-import { Copy, CopyPlus, ClipboardPaste, MessageSquareText, StickyNote, Trash2 } from 'lucide-react'
+import { Copy, CopyPlus, ClipboardPaste, Layers, MessageSquareText, StickyNote, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { copyNodes, materializeSlide, type PresentationData, type SlideData } from '@diceui/pptx-core'
 import { useDecks, type DeckSession } from './deckStore'
@@ -24,6 +24,18 @@ import type { DeckComment } from './comments'
 import { deckWide, useFind } from './find'
 import { FindMarks } from './FindBar'
 import { useMenuActions } from '../desktopMenu'
+import { useSlideBuild } from './BuildView'
+
+/** A slide with build steps: "4 clicks" (its animations; see BuildView.tsx). */
+const BuildTag = memo(function BuildTag(p: { deckKey: string; pres: PresentationData; slide: SlideData; version: number }) {
+  const build = useSlideBuild(p.deckKey, p.pres, p.slide, p.version)
+  if (!build?.clicks) return null
+  return (
+    <div className="flex items-center gap-0.5 rounded-full bg-white/95 px-1 text-[9px] font-semibold leading-[14px] text-ink-2 shadow ring-1 ring-hair" title={`Builds in ${build.clicks} click${build.clicks === 1 ? '' : 's'} (animations)`} data-build-tag="">
+      <Layers size={9} /> {build.clicks}
+    </div>
+  )
+})
 
 const Thumb = memo(function Thumb(p: { deckKey: string; pres: PresentationData; slide: SlideData; version: number; width: number }) {
   return <SlideRender deckKey={p.deckKey} pres={p.pres} slide={p.slide} version={p.version} width={p.width} thumbnail />
@@ -432,12 +444,16 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
                     </div>
                   )}
                   {changed && <div className="absolute left-1 top-1 h-2.5 w-2.5 rounded-full bg-violet-500 ring-2 ring-white" title="Changed by the agent" />}
-                  {/* Review comments on the slide (shown on the slide with the toolbar's Comments toggle). */}
-                  {(comments?.get(slide.id)?.length ?? 0) > 0 && (
-                    <div className="absolute bottom-1 right-1 flex items-center gap-0.5 rounded-full bg-sky-600 px-1 text-[9px] font-bold leading-[14px] text-white shadow" title={`${comments!.get(slide.id)!.length} review comment(s)`}>
-                      <MessageSquareText size={9} /> {comments!.get(slide.id)!.length}
-                    </div>
-                  )}
+                  <div className="absolute bottom-1 right-1 flex items-center gap-1">
+                    {/* Build steps (animations): how many clicks the slide takes. */}
+                    <BuildTag deckKey={key} pres={pres} slide={slide} version={session.slideVersions[slide.id] ?? 0} />
+                    {/* Review comments on the slide (shown on the slide with the toolbar's Comments toggle). */}
+                    {(comments?.get(slide.id)?.length ?? 0) > 0 && (
+                      <div className="flex items-center gap-0.5 rounded-full bg-sky-600 px-1 text-[9px] font-bold leading-[14px] text-white shadow" title={`${comments!.get(slide.id)!.length} review comment(s)`}>
+                        <MessageSquareText size={9} /> {comments!.get(slide.id)!.length}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {compare && (
                   <div style={{ width: summaryW - 8 }} className="shrink-0">

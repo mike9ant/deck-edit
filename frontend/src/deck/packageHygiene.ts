@@ -1,7 +1,8 @@
 /**
- * Package hygiene: repairs the two relationship problems the PPTX engine
- * (@diceui/pptx-core, which doesn't model speaker-notes pages) leaves behind,
- * applied to the saved bytes before they're written to disk:
+ * Package hygiene: repairs the problems the PPTX engine (@diceui/pptx-core,
+ * which models neither speaker-notes pages nor animations) leaves behind,
+ * applied to the saved bytes before they're written to disk (3. dangling
+ * animation targets: see pruneAnimations):
  *
  * 1. **Orphaned notes pages** — deleting a slide removes the slide part but
  *    leaves its `notesSlideN.xml`, whose relationship now points at a missing
@@ -56,11 +57,72 @@ function parseRels(xml: string): Rel[] {
 export interface HygieneReport {
   removedNotes: string[]
   createdNotes: string[]
+  /** Slides whose animations of shapes no longer there were dropped. */
+  prunedAnimations: string[]
+}
+
+/**
+ * A slide's animations of shapes that aren't on it any more, dropped (the engine deletes a shape but
+ * not the effects that animate it; PowerPoint treats such a dangling target as damage). An effect
+ * (`p:par` whose `p:cTn` has a presetClass) with a missing target goes; a triggered sequence whose
+ * trigger shape is gone goes; then click groups left empty; the build list's entries for missing
+ * shapes; and `p:timing` itself if no effect is left. The new slide XML, or null if nothing changed.
+ */
+export function pruneAnimations(slideXml: string): string | null {
+  if (!slideXml.includes('timing') || !slideXml.includes('spid')) return null
+  const doc = new DOMParser().parseFromString(slideXml, 'application/xml')
+  if (doc.getElementsByTagName('parsererror').length) return null
+  const root = doc.documentElement
+  const timing = [...root.children].find((c) => c.localName === 'timing')
+  const cSld = [...root.children].find((c) => c.localName === 'cSld')
+  if (!timing || !cSld) return null
+  const ids = new Set([...cSld.getElementsByTagNameNS('*', 'cNvPr')].map((e) => e.getAttribute('id')))
+  const missing = (el: Element) => {
+    const spid = el.getAttribute('spid')
+    return spid != null && !ids.has(spid)
+  }
+  const ctnOf = (par: Element) => [...par.children].find((c) => c.localName === 'cTn')
+  const up = (el: Element, ok: (a: Element) => boolean) => {
+    for (let a = el.parentElement; a && a !== timing; a = a.parentElement) if (ok(a)) return a
+    return null
+  }
+  let changed = false
+  for (const tgt of [...timing.getElementsByTagNameNS('*', 'spTgt')]) {
+    if (!tgt.isConnected || !missing(tgt)) continue
+    // The effect it's part of; else (a trigger's condition) its triggered sequence; else its group.
+    const effect = up(tgt, (a) => a.localName === 'par' && !!ctnOf(a)?.hasAttribute('presetClass'))
+    const triggered = !effect && up(tgt, (a) => a.localName === 'cond') ? up(tgt, (a) => a.localName === 'seq') : null
+    const gone = effect ?? triggered ?? up(tgt, (a) => a.localName === 'par')
+    if (!gone) continue
+    gone.remove()
+    changed = true
+  }
+  // The build list (how text / charts build): entries for missing shapes.
+  for (const bld of [...timing.querySelectorAll('*')].filter((e) => e.localName.startsWith('bld') && e.localName !== 'bldLst' && missing(e))) {
+    bld.remove()
+    changed = true
+  }
+  if (!changed) return null
+  // Groups left without effects.
+  for (let again = true; again;) {
+    again = false
+    for (const par of [...timing.getElementsByTagNameNS('*', 'par')]) {
+      const list = ctnOf(par) && [...ctnOf(par)!.children].find((c) => c.localName === 'childTnLst')
+      if (list && list.children.length === 0) {
+        par.remove()
+        again = true
+      }
+    }
+  }
+  for (const list of [...timing.getElementsByTagNameNS('*', 'bldLst')]) if (!list.children.length) list.remove()
+  if (![...timing.getElementsByTagNameNS('*', 'cTn')].some((c) => c.hasAttribute('presetClass'))) timing.remove()
+  const decl = /^<\?xml[^>]*\?>\s*/.exec(slideXml)?.[0] ?? ''
+  return decl + new XMLSerializer().serializeToString(root)
 }
 
 export async function repairPackage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; report: HygieneReport }> {
   const zip = await JSZip.loadAsync(bytes)
-  const report: HygieneReport = { removedNotes: [], createdNotes: [] }
+  const report: HygieneReport = { removedNotes: [], createdNotes: [], prunedAnimations: [] }
   const has = (p: string) => zip.file(p) !== null
   const text = (p: string) => zip.file(p)!.async('string')
   let contentTypes = await text('[Content_Types].xml')
@@ -157,7 +219,15 @@ export async function repairPackage(bytes: Uint8Array): Promise<{ bytes: Uint8Ar
     report.createdNotes.push(copy)
   }
 
-  if (!report.removedNotes.length && !report.createdNotes.length) return { bytes, report }
+  // 3. Animations of shapes no longer on their slide.
+  for (const s of slideParts) {
+    const fixed = pruneAnimations(await text(s))
+    if (fixed == null) continue
+    zip.file(s, fixed)
+    report.prunedAnimations.push(s)
+  }
+
+  if (!report.removedNotes.length && !report.createdNotes.length && !report.prunedAnimations.length) return { bytes, report }
   zip.file('[Content_Types].xml', contentTypes)
   const out = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } })
   return { bytes: out, report }
