@@ -65,6 +65,8 @@ interface AppState {
   loadProjects(): Promise<void>
   selectProject(id: string | null): Promise<void>
   refreshTree(): Promise<void>
+  /** A file in the current project changed now (the tree is only reloaded when files come and go). */
+  touchFile(path: string): void
   openFile(path: string): void
   closeTab(path: string): void
   /** Keep a project's open tab (no-op if it isn't open, or the project isn't current). */
@@ -169,6 +171,30 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) {
       set({ treeError: String((e as Error).message) })
     }
+  },
+
+  touchFile(path) {
+    const now = Date.now()
+    let found = false
+    const touch = (nodes: TreeNode[]): TreeNode[] => {
+      // Only the folders on the way to it are copied (others keep their identity).
+      const i = nodes.findIndex((n) => n.path === path || path.startsWith(`${n.path}/`))
+      if (i < 0) return nodes
+      const n = nodes[i]
+      let next: TreeNode
+      if (n.path === path) {
+        if (n.kind !== 'file') return nodes
+        found = true
+        next = { ...n, modified: now }
+      } else {
+        const children = n.children && touch(n.children)
+        if (!children || children === n.children) return nodes
+        next = { ...n, children }
+      }
+      return nodes.map((x, k) => (k === i ? next : x))
+    }
+    const tree = touch(get().tree)
+    if (found) set({ tree })
   },
 
   openFile(path) {

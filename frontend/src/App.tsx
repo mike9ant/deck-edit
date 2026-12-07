@@ -68,6 +68,7 @@ export default function App() {
         switch (ev.type) {
           case 'file':
             markChangedOnFileEvent(ev)
+            if (ev.projectId === pid && !ev.deleted) useApp.getState().touchFile(ev.path)
             useFileVersions.getState().bump(ev.projectId, ev.path)
             handleDeckFileEvent(ev.projectId, ev.path, ev.etag, ev.writer)
             handlePdfFileEvent(ev.projectId, ev.path, ev.etag, ev.writer)

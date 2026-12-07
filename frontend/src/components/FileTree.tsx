@@ -15,7 +15,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ChevronRight, File, FileImage, FileSpreadsheet, FileText, Folder, FolderPlus, Loader2, PanelLeftClose, Presentation, RefreshCw, FileType2, Trash2, Upload, GitCompareArrows,
+  ChevronRight, Clock, File, FileImage, FileSpreadsheet, FileText, Folder, FolderPlus, Loader2, PanelLeftClose, Presentation, RefreshCw, FileType2, Trash2, Upload, GitCompareArrows,
 } from 'lucide-react'
 import clsx from 'clsx'
 import type { TreeNode } from '../api/types'
@@ -26,8 +26,20 @@ import { MiddleEllipsis } from './MiddleEllipsis'
 import { NoteCountBadge } from '../notes/NoteCountBadge'
 import { useCompare } from '../deck/compareStore'
 import { openMdCompare } from '../viewers/mdCompareStore'
+import { ageLabel, changedTitle } from './fileAge'
 
 const MOVE_TYPE = 'application/x-deckedit-paths'
+const TIMES_KEY = 'deckedit-tree-times'
+/** A project's open folders, kept between runs. */
+const openFoldersKey = (pid: string) => `deckedit-tree-open-${pid}`
+function savedOpenFolders(pid: string): string[] | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(openFoldersKey(pid)) ?? 'null')
+    return Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string') : null
+  } catch {
+    return null
+  }
+}
 /** A second click on the selected item between these delays renames it (a faster one is a double-click). */
 const RENAME_CLICK_MIN_MS = 450
 const RENAME_CLICK_MAX_MS = 1600
@@ -77,6 +89,8 @@ interface TreeCtxValue {
   dropDir: string | null
   justAdded: Set<string>
   activePath: string | null
+  /** The time "changed … ago" is counted from (refreshed every half minute); null when hidden. */
+  now: number | null
   onRowClick(n: TreeNode, e: React.MouseEvent, onName: boolean): void
   onRowDoubleClick(n: TreeNode): void
   toggle(path: string): void
@@ -95,6 +109,19 @@ export function FileTree() {
   const [dropKind, setDropKind] = useState<'copy' | 'move'>('copy')
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
   const [justAdded, setJustAdded] = useState<Set<string>>(new Set())
+  // When each file last changed, at the end of its row (toggled from the header; remembered).
+  const [showTimes, setShowTimesState] = useState(() => localStorage.getItem(TIMES_KEY) !== 'off')
+  const setShowTimes = (v: boolean) => {
+    localStorage.setItem(TIMES_KEY, v ? 'on' : 'off')
+    setShowTimesState(v)
+  }
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!showTimes) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [showTimes, tree])
   /** The rows being dragged within the tree (drag events don't tell what they carry until the drop). */
   const dragging = useRef<string[]>([])
   const [hover, setHover] = useState<DeckHover | null>(null)
@@ -104,14 +131,25 @@ export function FileTree() {
   const lastClick = useRef<{ path: string; t: number } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  // Top-level folders start open (once per project).
+  // The folders open when the project was last open (kept per project); at first, the top-level ones.
   const initFor = useRef<string | null>(null)
   useEffect(() => {
     if (!projectId || initFor.current === projectId || !tree.length) return
     initFor.current = projectId
-    setOpen(new Set(tree.filter((n) => n.kind === 'dir').map((n) => n.path)))
+    const saved = savedOpenFolders(projectId)
+    setOpen(new Set(saved ?? tree.filter((n) => n.kind === 'dir').map((n) => n.path)))
     setSelected([])
   }, [projectId, tree])
+  // Remember them (only folders that are still there). Runs when `open` changes — the project's own
+  // set, once it has been restored above.
+  useEffect(() => {
+    if (!projectId || initFor.current !== projectId || !tree.length) return
+    const dirs = new Set<string>()
+    const walk = (nodes: TreeNode[]) => { for (const n of nodes) if (n.kind === 'dir') { dirs.add(n.path); if (n.children) walk(n.children) } }
+    walk(tree)
+    localStorage.setItem(openFoldersKey(projectId), JSON.stringify([...open].filter((p) => dirs.has(p))))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   // The file in view (switching tabs) is selected here too: its folders open, its row scrolled into view.
   // The panel may have been collapsed meanwhile — this runs again when it reopens.
@@ -297,7 +335,7 @@ export function FileTree() {
     })()
   }
 
-  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, justAdded, activePath, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
+  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, justAdded, activePath, now: showTimes ? now : null, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
 
   return (
     <div
@@ -360,6 +398,14 @@ export function FileTree() {
           )}
           <button className="icon-btn" title="New folder" disabled={!projectId} onClick={() => void createFolder()}><FolderPlus size={14} /></button>
           <button className="icon-btn" title="Delete… (⌫) — files go to the Trash; folders only when empty" disabled={!selected.length} onClick={() => setConfirm(selected)}><Trash2 size={13} /></button>
+          <button
+            className={clsx('icon-btn', showTimes && 'text-accent')}
+            title={showTimes ? 'Hide when each file was last changed' : 'Show when each file was last changed'}
+            aria-pressed={showTimes}
+            onClick={() => setShowTimes(!showTimes)}
+          >
+            <Clock size={13} />
+          </button>
           <button className="icon-btn" title="Refresh" onClick={() => void refreshTree()}><RefreshCw size={13} /></button>
           <button className="icon-btn" title="Hide the files panel" onClick={() => setFilesCollapsed(true)}><PanelLeftClose size={14} /></button>
         </span>
@@ -369,7 +415,7 @@ export function FileTree() {
           ref={listRef}
           tabIndex={0}
           onKeyDown={onKeyDown}
-          className={clsx('min-h-0 flex-1 overflow-y-auto pb-4 text-[13px] outline-none', dropDir === '' && 'bg-accent-soft/60 ring-2 ring-inset ring-accent/40')}
+          className={clsx('tree-list min-h-0 flex-1 overflow-y-auto pb-4 text-[13px] outline-none', dropDir === '' &&'bg-accent-soft/60 ring-2 ring-inset ring-accent/40')}
           onMouseDown={(e) => { if (e.target === e.currentTarget) setSelected([]) }}
         >
           {!projectId && <div className="px-3 text-ink-3">No project selected.</div>}
@@ -504,6 +550,7 @@ function Row({ node, depth, siblings }: { node: TreeNode; depth: number; sibling
       data-kind={node.kind}
       className={clsx(
         'relative flex w-full cursor-default select-none items-center gap-1.5 py-[3px] pr-2',
+        !isDir && 'tree-file',
         isSelected ? 'bg-accent-soft' : 'hover:bg-black/5',
         !isDir && c.activePath === node.path && 'font-medium text-accent',
         c.justAdded.has(node.path) && 'bg-emerald-50 font-medium text-emerald-800',
@@ -524,6 +571,11 @@ function Row({ node, depth, siblings }: { node: TreeNode; depth: number; sibling
       <span className="shrink-0">{isDir ? <Folder size={14} className="text-sky-700" /> : icon(node.path)}</span>
       {isEditing ? <RenameBox node={node} /> : <span data-name className="flex min-w-0"><MiddleEllipsis name={node.name} siblings={siblings} /></span>}
       {!isDir && !isEditing && <NoteCountBadge path={node.path} />}
+      {!isDir && !isEditing && c.now != null && node.modified != null && (
+        <span data-age className="tree-age ml-auto shrink-0 pl-1 text-[11px] font-normal tabular-nums text-ink-3/80" title={changedTitle(node.modified)}>
+          {ageLabel(node.modified, c.now)}
+        </span>
+      )}
     </div>
   )
   if (!isDir) return row

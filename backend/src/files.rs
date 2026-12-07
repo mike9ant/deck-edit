@@ -106,6 +106,9 @@ pub struct TreeNode {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<u64>,
+    /// A file's last change (ms since the Unix epoch), for the tree's "changed 3 h ago".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     children: Option<Vec<TreeNode>>,
 }
@@ -142,14 +145,19 @@ fn build_tree(root: &Path, dir: &Path, depth: usize, count: &mut usize) -> Vec<T
             } else {
                 Vec::new()
             };
-            dirs.push(TreeNode { name, path: rel, kind: "dir", size: None, children: Some(children) });
+            dirs.push(TreeNode { name, path: rel, kind: "dir", size: None, modified: None, children: Some(children) });
         } else if ft.is_file() {
             if is_hidden_name(&name) {
                 continue;
             }
             *count += 1;
-            let size = e.metadata().ok().map(|m| m.len());
-            files.push(TreeNode { name, path: rel, kind: "file", size, children: None });
+            let meta = e.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len());
+            let modified = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            files.push(TreeNode { name, path: rel, kind: "file", size, modified, children: None });
         }
     }
     dirs.extend(files);

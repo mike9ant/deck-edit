@@ -13,6 +13,8 @@ export interface TreeNode {
   path: string
   kind: 'dir' | 'file'
   size?: number
+  /** A file's last change (ms since the epoch). */
+  modified?: number
   children?: TreeNode[]
 }
 
