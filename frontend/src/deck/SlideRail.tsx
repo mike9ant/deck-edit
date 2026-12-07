@@ -12,6 +12,7 @@ import { copyNodes, materializeSlide, type PresentationData, type SlideData } fr
 import { useDecks, type DeckSession } from './deckStore'
 import { SlideRender } from './SlideRender'
 import { getClipboard, setClipboard, type PortableSlide } from './clipboard'
+import { remapTiming, setTiming, shapeIdOf, timingOf } from './slideTiming'
 import { slideTitle } from './deckModel'
 import { useNotes } from '../store/notesStore'
 import { useApp } from '../store/appStore'
@@ -197,7 +198,9 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
       materializeSlide(pres, slide)
       const nodes = await copyNodes(pres, slide.id, slide.nodes.map((n) => n.id))
       omitted += nodes.omittedNodeIds.length
-      portable.push({ title: slideTitle(slide), layoutName: pres.layouts.get(slide.layoutIndex)?.name, nodes })
+      // Its animations too (pasted into another deck, they're renumbered to the pasted shapes).
+      const timing = timingOf(await pres.sourcePackage?.readText(slide.id)) ?? undefined
+      portable.push({ title: slideTitle(slide), layoutName: pres.layouts.get(slide.layoutIndex)?.name, nodes, timing })
     }
     setClipboard({ kind: 'slides', deckKey: key, deckName: session.path.split('/').pop() ?? session.path, slideIds: ids, portable, width: pres.width, height: pres.height })
     useApp.getState().toast(
@@ -222,7 +225,7 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
       key,
       `Pasted ${n} slide${n > 1 ? 's' : ''} from "${c.deckName}" (${c.portable.map((p) => `"${p.title}"`).join(', ')}) after slide ${session.slideIndex + 1}`,
       // The anchor comes in as a slide id at (re)apply time — edits made while the agent works are replayed onto its version.
-      async (run, p, [anchorId]) => {
+      async (run, p, [anchorId], undoable) => {
         const ids: string[] = []
         let after = anchorId
         for (const src of c.portable) {
@@ -234,7 +237,17 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
           if (slide.nodes.length) {
             await run({ type: 'batch', operations: slide.nodes.map((nd) => ({ type: 'deleteNode' as const, slideId: sid, nodeId: nd.id })) })
           }
-          if (src.nodes.nodes.length) await run({ type: 'pasteNodes', slideId: sid, clipboard: src.nodes, offset: { x: 0, y: 0 } })
+          const pasted = src.nodes.nodes.length ? await run({ type: 'pasteNodes', slideId: sid, clipboard: src.nodes, offset: { x: 0, y: 0 } }) : null
+          // Its animations, on the pasted shapes: each copied shape's id → the id it got here (in order).
+          if (src.timing) {
+            const created = pasted?.createdNodeIds ?? []
+            const renumber = new Map<string, string>()
+            src.nodes.nodes.forEach((xml, i) => {
+              const old = shapeIdOf(xml)
+              if (old && created[i]) renumber.set(old, created[i])
+            })
+            undoable(setTiming(p, sid, remapTiming(src.timing, renumber)))
+          }
           ids.push(sid)
           after = sid
         }

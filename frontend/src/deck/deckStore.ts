@@ -39,7 +39,8 @@ export type Replay =
   | { kind: 'custom'; run: (pres: PresentationData, slideIds: string[]) => Promise<() => void>; slideIds: string[] }
   | { kind: 'tx'; fn: TxFn; slideIds: string[] }
 
-type TxFn = (run: (op: EditOperation) => Promise<EditResult>, pres: PresentationData, slideIds: string[]) => Promise<unknown>
+/** A transaction: engine operations (`run`), and changes made to the XML directly, whose undo it registers (`undoable`). */
+type TxFn = (run: (op: EditOperation) => Promise<EditResult>, pres: PresentationData, slideIds: string[], undoable: (undo: () => void) => void) => Promise<unknown>
 
 export interface UndoEntry {
   undo: () => void
@@ -113,7 +114,7 @@ interface DeckStore {
    * and returns its undo. Saved, undoable and reported to the agent like any other.
    */
   applyCustom(key: string, description: string, run: (pres: PresentationData, slideIds: string[]) => Promise<() => void>, coalesceKey?: string, slideIds?: string[]): Promise<boolean>
-  transaction<T>(key: string, description: string, fn: (run: (op: EditOperation) => Promise<EditResult>, pres: PresentationData, slideIds: string[]) => Promise<T>, slideIds?: string[]): Promise<T | undefined>
+  transaction<T>(key: string, description: string, fn: (run: (op: EditOperation) => Promise<EditResult>, pres: PresentationData, slideIds: string[], undoable: (undo: () => void) => void) => Promise<T>, slideIds?: string[]): Promise<T | undefined>
   undo(key: string): void
   redo(key: string): Promise<void>
   setSlide(key: string, index: number): void
@@ -318,7 +319,7 @@ export const useDecks = create<DeckStore>((set, get) => {
             const undos: (() => void)[] = []
             const rollback = () => [...undos].reverse().forEach((u) => u())
             try {
-              await r.fn(async (op) => { const x = await applyEdit(pres, op); undos.push(x.undo); return x }, pres, ids as string[])
+              await r.fn(async (op) => { const x = await applyEdit(pres, op); undos.push(x.undo); return x }, pres, ids as string[], (u) => undos.push(u))
             } catch (err) {
               try { rollback() } catch { /* best effort */ }
               throw err
@@ -570,7 +571,7 @@ export const useDecks = create<DeckStore>((set, get) => {
       const rollback = () => [...undos].reverse().forEach((u) => u())
       let result: Awaited<ReturnType<typeof fn>>
       try {
-        result = await fn(run, pres, slideIds)
+        result = await fn(run, pres, slideIds, (u) => undos.push(u))
       } catch (e) {
         try { rollback() } catch { /* best effort */ }
         console.error(e)

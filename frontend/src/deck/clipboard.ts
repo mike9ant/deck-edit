@@ -8,6 +8,8 @@ export interface PortableSlide {
   /** Layout name in the source deck — matched by name in the target. */
   layoutName?: string
   nodes: NodeClipboard
+  /** Its animations (`p:timing` XML), renumbered to the pasted shapes when pasted into another deck. */
+  timing?: string
 }
 
 export type AppClipboard =
