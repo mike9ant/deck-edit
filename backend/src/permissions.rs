@@ -323,12 +323,14 @@ async fn decide(state: &AppState, q: &HookQuery, body: &Value) -> Value {
             ("Bash".into(), "Bash", command, description, None)
         }
         // Web tools reach the hook only when Agent settings → Web access is "Ask first" — asked in every mode.
-        "WebSearch" | "WebFetch" => {
+        // (Also the app's screened web tools, which replace them when web content is screened: web_screen.rs.)
+        "WebSearch" | "WebFetch" | "mcp__deck__web_search" | "mcp__deck__web_fetch" => {
             if state.settings.get().web_access != "ask" || always("Web") {
                 return decision(true, "web access allowed");
             }
             let s = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let (detail, description) = if tool == "WebSearch" { (s("query"), "search the web".to_string()) } else { (s("url"), s("prompt")) };
+            let search = tool == "WebSearch" || tool == "mcp__deck__web_search";
+            let (detail, description) = if search { (s("query"), "search the web".to_string()) } else { (s("url"), s("prompt")) };
             ("Web".to_string(), "Web", detail, description, None)
         }
         // The app's own tools (notes, view, screenshots).

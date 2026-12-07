@@ -59,6 +59,14 @@ pub struct AgentSettings {
     /// each time, in every mode — the default) or "off" (the agent has no web tools).
     #[serde(default = "default_web_access")]
     pub web_access: String,
+    /// Screen web content for instructions aimed at the AI before the agent reads it: the agent's
+    /// web tools become the app's (web_screen.rs). Off: Claude Code's own WebSearch / WebFetch.
+    #[serde(default = "yes")]
+    pub web_screen: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Ask first: a web search or page fetch shows an approval card until the user allows web access.
@@ -78,6 +86,7 @@ impl Default for AgentSettings {
             max_budget_usd: None,
             user_mcp: false,
             web_access: default_web_access(),
+            web_screen: true,
         }
     }
 }

@@ -53,7 +53,8 @@ pub fn gated_tools(user_mcp: bool, web_access: &str) -> String {
         m.push_str("|mcp__.*");
     }
     if web_access == "ask" {
-        m.push_str("|WebSearch|WebFetch");
+        // Claude Code's own web tools, or the app's screened ones (web_screen.rs).
+        m.push_str("|WebSearch|WebFetch|mcp__deck__web_search|mcp__deck__web_fetch");
     }
     m
 }
@@ -94,6 +95,9 @@ pub struct TurnParams<'a> {
     pub user_mcp: bool,
     /// "allow" | "ask" | "off" (Settings).
     pub web_access: &'a str,
+    /// Web content screened for prompt injection (Settings): the agent's web tools are the app's
+    /// `web_search` / `web_fetch` (web_screen.rs), not Claude Code's own.
+    pub web_screen: bool,
 }
 
 /// Token counts for a turn: totals from the CLI's final `result` line (over all the
@@ -189,8 +193,9 @@ pub fn build_command(p: &TurnParams<'_>) -> tokio::process::Command {
         .args(["--setting-sources", "user"])
         .args(["--append-system-prompt", p.system_prompt])
         .arg("--allowedTools")
-        // Web tools are pre-approved only on "allow" ("ask" routes them through the hook).
-        .args(ALLOWED_TOOLS.iter().filter(|t| p.web_access == "allow" || !WEB_TOOLS.contains(t)))
+        // Web tools are pre-approved only on "allow" ("ask" routes them through the hook), and only
+        // Claude Code's own when web content isn't screened.
+        .args(ALLOWED_TOOLS.iter().filter(|t| (p.web_access == "allow" && !p.web_screen) || !WEB_TOOLS.contains(t)))
         .args(["--mcp-config", &mcp_config(p.port, p.chat_id, p.token)])
         .args(["--settings", &settings_json(p.port, p.chat_id, p.token, p.fast, &gated_tools(p.user_mcp, p.web_access))])
         .stdin(if p.images.is_empty() { Stdio::null() } else { Stdio::piped() })
@@ -202,7 +207,8 @@ pub fn build_command(p: &TurnParams<'_>) -> tokio::process::Command {
     if !p.user_mcp {
         cmd.arg("--strict-mcp-config");
     }
-    if p.web_access == "off" {
+    // Off — or screened: the app's web_search / web_fetch take their place.
+    if p.web_access == "off" || p.web_screen {
         cmd.arg("--disallowedTools").args(WEB_TOOLS);
     }
     if let Some(id) = p.resume {
@@ -711,7 +717,7 @@ mod tests {
         let params = |user_mcp| TurnParams {
             claude_bin: "claude", pid: None, fork: false, root: Path::new("/tmp"), prompt: "hi", images: &[], system_prompt: "", resume: None,
             model: None, effort: None, fast: false, plan: false, api_key: None, max_budget_usd: None, port: 3101,
-            chat_id: "c1", token: "t", python_bin: None, user_mcp, web_access: "allow",
+            chat_id: "c1", token: "t", python_bin: None, user_mcp, web_access: "allow", web_screen: false,
         };
         let args = |user_mcp| build_command(&params(user_mcp)).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert!(args(false).contains(&"--strict-mcp-config".to_string()));
@@ -722,21 +728,39 @@ mod tests {
 
     #[test]
     fn web_access_setting() {
-        let args = |web: &'static str| {
-            let p = TurnParams {
-                claude_bin: "claude", pid: None, fork: false, root: Path::new("/tmp"), prompt: "hi", images: &[], system_prompt: "", resume: None,
-                model: None, effort: None, fast: false, plan: false, api_key: None, max_budget_usd: None, port: 3101,
-                chat_id: "c1", token: "t", python_bin: None, user_mcp: false, web_access: web,
-            };
-            build_command(&p).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
-        };
+        let args = |web: &'static str| args_with(web, false);
         let allowed = |a: &[String]| a.iter().any(|x| x == "WebSearch") && !a.iter().any(|x| x == "--disallowedTools");
         assert!(allowed(&args("allow")));
         let ask = args("ask");
         assert!(!ask.iter().any(|x| x == "WebSearch")); // not pre-approved…
-        assert!(gated_tools(false, "ask").ends_with("|WebSearch|WebFetch")); // …asked through the hook
+        assert!(gated_tools(false, "ask").contains("|WebSearch|WebFetch|")); // …asked through the hook
         let off = args("off");
         let i = off.iter().position(|x| x == "--disallowedTools").unwrap();
         assert_eq!(&off[i + 1..i + 3], &["WebSearch".to_string(), "WebFetch".to_string()]);
+    }
+
+    #[test]
+    fn screened_web_replaces_the_builtin_tools() {
+        // Screening on: Claude Code's own web tools are off in every web mode (the app's take their place)…
+        for web in ["allow", "ask"] {
+            let a = args_with(web, true);
+            let i = a.iter().position(|x| x == "--disallowedTools").unwrap();
+            assert_eq!(&a[i + 1..i + 3], &["WebSearch".to_string(), "WebFetch".to_string()]);
+            let allowed_end = a.iter().position(|x| x == "--mcp-config").unwrap();
+            assert!(!a[..allowed_end].iter().any(|x| x == "WebSearch" || x == "WebFetch"));
+        }
+        // …and on "ask" the app's go through the approval hook.
+        assert!(gated_tools(false, "ask").ends_with("|mcp__deck__web_search|mcp__deck__web_fetch"));
+    }
+
+    fn args_with(web: &'static str, web_screen: bool) -> Vec<String> {
+        {
+            let p = TurnParams {
+                claude_bin: "claude", pid: None, fork: false, root: Path::new("/tmp"), prompt: "hi", images: &[], system_prompt: "", resume: None,
+                model: None, effort: None, fast: false, plan: false, api_key: None, max_budget_usd: None, port: 3101,
+                chat_id: "c1", token: "t", python_bin: None, user_mcp: false, web_access: web, web_screen,
+            };
+            build_command(&p).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        }
     }
 }

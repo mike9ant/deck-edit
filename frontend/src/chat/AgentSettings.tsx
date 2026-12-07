@@ -172,6 +172,17 @@ function AgentSettings() {
               <Choice key={id} active={(settings.webAccess ?? 'ask') === id} onClick={() => void update({ webAccess: id })} title={title} sub={sub} />
             ))}
           </div>
+          <label className={clsx('mt-3 flex items-start gap-2 text-xs', settings.webAccess === 'off' && 'opacity-50')}>
+            <input type="checkbox" className="mt-0.5" disabled={settings.webAccess === 'off'} checked={settings.webScreen ?? true} onChange={(e) => void update({ webScreen: e.target.checked })} />
+            <span>
+              <span className="font-medium text-ink">Check web content before the agent reads it</span> (recommended)
+              <span className="mt-1 block text-[11px] text-ink-3">
+                Searches and pages are fetched in a separate, sealed step and checked by a small model for instructions aimed at
+                an AI (“ignore previous instructions…”). Anything flagged is blocked and shown in the chat; the agent never sees it.
+                Adds a few seconds per search or page. Local and private network addresses are never fetched.
+              </span>
+            </span>
+          </label>
           <p className="mt-2 text-[11px] text-ink-3">Applies from the next message.</p>
         </Section>
 

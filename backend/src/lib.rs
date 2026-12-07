@@ -33,6 +33,7 @@ mod python_env;
 mod settings;
 mod state;
 mod watcher;
+mod web_screen;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

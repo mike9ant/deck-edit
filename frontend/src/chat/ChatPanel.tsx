@@ -11,7 +11,7 @@ import { AgentSetupCard, useAgentBlock } from './AgentSetup'
 import { TabStrip } from '../components/TabStrip'
 import {
   AlertTriangle, ArrowDown, BotMessageSquare, GitCompareArrows, Check, ChevronDown, ChevronRight, CircleDot, FileEdit, History, Loader2, MessageSquare, SquarePlus, Trash2,
-  Plus, RotateCcw, Send, Square, Terminal, Wrench, X, StickyNote, Pencil, Play, ImagePlus, Library, Snowflake, Scissors, PanelRightClose,
+  Plus, RotateCcw, Send, Square, Terminal, Wrench, X, StickyNote, Pencil, Play, ImagePlus, Library, Snowflake, Scissors, PanelRightClose, ShieldAlert, ShieldCheck,
 } from 'lucide-react'
 import { useMenuActions } from '../desktopMenu'
 import clsx from 'clsx'
@@ -910,6 +910,26 @@ function EventView({ e, resolved, onAnswer, onOpen }: { e: TurnEvent; resolved: 
     }
     case 'notice':
       return <div className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{e.text}</div>
+    case 'webCheck':
+      // Web content checked for instructions aimed at the AI before the agent read it (backend web_screen.rs).
+      return e.allowed ? (
+        <div className="flex items-center gap-1 text-[11px] text-ink-3" data-web-check="allowed" title={e.reason ? `Safety check: ${e.reason}` : undefined}>
+          <ShieldCheck size={12} className="shrink-0 text-emerald-600" />
+          <span className="min-w-0 truncate">{e.tool === 'search' ? `Search “${e.target}”` : e.target} — checked, passed on</span>
+        </div>
+      ) : (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-900" data-web-check="blocked">
+          <div className="flex items-center gap-1.5 font-medium">
+            <ShieldAlert size={13} className="shrink-0 text-red-600" />
+            <span className="min-w-0 truncate">{e.risk === 'refused' ? 'Not fetched' : 'Blocked'}: {e.tool === 'search' ? `search “${e.target}”` : e.target}</span>
+            {e.risk !== 'refused' && e.risk !== 'unknown' && <span className="ml-auto shrink-0 rounded bg-red-100 px-1 text-[10px] font-semibold uppercase text-red-800">{e.risk} risk</span>}
+          </div>
+          {e.reason && <div className="mt-0.5 text-[11px] text-red-800">{e.reason}</div>}
+          {e.risk !== 'refused' && (
+            <div className="mt-0.5 text-[11px] text-red-700/80">Its content wasn’t passed to the agent (it may hold instructions aimed at an AI).</div>
+          )}
+        </div>
+      )
     case 'error':
       return <div className="rounded border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-800">{e.text}</div>
     case 'fileEdited':

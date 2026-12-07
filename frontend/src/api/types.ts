@@ -68,6 +68,8 @@ export type TurnEvent =
   | { kind: 'permission'; requestId: string; tool: 'Bash' | 'Edit' | 'Connector' | 'Web'; detail: string; description?: string; preview?: { old?: string; new?: string } | null }
   | { kind: 'permissionResolved'; requestId: string; decision: 'allow' | 'deny' }
   | { kind: 'notice'; text: string }
+  /** Web content checked for instructions aimed at the AI (backend web_screen.rs). risk: low / medium / high / unknown, or 'refused' (a local address). */
+  | { kind: 'webCheck'; tool: 'search' | 'fetch'; target: string; allowed: boolean; risk: string; reason: string }
   | { kind: 'error'; text: string }
   | { kind: 'delta'; text: string }
   | { kind: 'thinking' }
@@ -203,6 +205,8 @@ export interface AgentSettings {
   userMcp: boolean
   /** Web search / page fetch: allowed, asked each time, or off. */
   webAccess: 'allow' | 'ask' | 'off'
+  /** Check web content for instructions aimed at the AI before the agent reads it (the app's own web tools). */
+  webScreen?: boolean
   apiKeyStored: boolean
   apiKeyAvailable: boolean
 }
