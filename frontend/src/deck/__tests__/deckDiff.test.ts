@@ -146,6 +146,25 @@ describe.skipIf(!existsSync(deckPath))('a box rewritten in place', () => {
   })
 })
 
+describe.skipIf(!existsSync(deckPath))('a Google Slides export', () => {
+  it('renumbered shapes ("Google Shape;N") are paired by content and place, not by their number', async () => {
+    // Google numbers a slide's shapes in order on every export, so one shape added before the
+    // others gives each the next one's number — id and name both. Nothing here really moved.
+    const old = await load()
+    const now = await load()
+    const i = old.slides.findIndex((s) => s.nodes.length >= 4)
+    const google = (nodes: typeof old.slides[0]['nodes']) => nodes.forEach((n) => (n.name = `Google Shape;${n.id};p${i + 1}`))
+    google(old.slides[i].nodes)
+    const nodes = now.slides[i].nodes
+    const ids = nodes.map((n) => n.id)
+    nodes.forEach((n, k) => (n.id = ids[(k + 1) % ids.length]))
+    google(nodes)
+    const row = diffDecks(await side(old), await side(now)).rows.find((r) => r.oldIndex === i)!
+    expect(row.shapes.filter((s) => s.details.some((d) => d.includes('moved')))).toEqual([])
+    expect(row.shapes.some((s) => s.kind === 'added' || s.kind === 'removed')).toBe(false)
+  })
+})
+
 function nodeTextOf(n: { nodeType: string; textBody?: { paragraphs: { runs: { text: string }[] }[] } }) {
   return n.nodeType === 'shape' ? (n.textBody?.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join('')).join('') : ''
 }

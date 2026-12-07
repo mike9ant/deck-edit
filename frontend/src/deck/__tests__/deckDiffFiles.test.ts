@@ -39,3 +39,19 @@ describe.skipIf(!A || !B)('deck diff on two given decks', () => {
     console.log('LEFT AFTER ACCEPT-ALL:', describeDiff(left, 'merged', 'B'))
   }, 240_000)
 })
+
+// How far each changed shape moved, per slide (DECKEDIT_DIFF_SLIDE: one slide, 1-based in B) — long
+// moves between shapes that barely moved mean the shapes were paired wrongly.
+describe.skipIf(!A || !B)('shape moves on two given decks', () => {
+  it('prints the moves', async () => {
+    const d = diffDecks(await side(A!), await side(B!))
+    const only = Number(process.env.DECKEDIT_DIFF_SLIDE) || 0
+    for (const r of d.rows) {
+      if (r.newIndex == null || (only && r.newIndex + 1 !== only)) continue
+      const moves = r.shapes.filter((s) => s.oldBox).map((s) => ({ id: `${s.oldId}→${s.id}`, what: s.what, d: Math.round(Math.hypot(s.box.x - s.oldBox!.x, s.box.y - s.oldBox!.y)) }))
+      const long = moves.filter((m) => m.d > 100)
+      console.log(`MOVES slide ${r.newIndex + 1}: ${moves.length} changed shapes, ${long.length} moved > 100 px; ${r.shapes.filter((s) => s.kind === 'added').length} added, ${r.shapes.filter((s) => s.kind === 'removed').length} removed`)
+      for (const m of long) console.log(`  ${m.id} ${m.what} ${m.d}px`)
+    }
+  }, 120_000)
+})

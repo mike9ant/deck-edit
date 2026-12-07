@@ -692,6 +692,15 @@ function shapeDetails(o: SlideNode, n: SlideNode, oc: ShapeCtx, nc: ShapeCtx): s
   return out
 }
 
+/**
+ * A name made up from the shape's number ("Google Shape;194;p5"): it says nothing about which shape
+ * it is. Google Slides numbers a slide's shapes in order on every export, so one shape added before
+ * it renumbers the rest — the same name (and id) then belongs to another shape.
+ */
+const numberedName = (name: string) => /^Google Shape;\d+;/.test(name)
+/** The same name, and one that means something (not a made-up numbered one). */
+const sameName = (o: SlideNode, n: SlideNode) => !!o.name && o.name === n.name && !numberedName(o.name)
+
 /** Pair the shapes of two versions of a slide: by id (checked against the content), then name, then likeness. */
 function pairShapes(olds: SlideNode[], news: SlideNode[], oc: ShapeCtx, nc: ShapeCtx): [SlideNode, SlideNode][] {
   const pairs: [SlideNode, SlideNode][] = []
@@ -701,12 +710,17 @@ function pairShapes(olds: SlideNode[], news: SlideNode[], oc: ShapeCtx, nc: Shap
   const tok = (x: SlideNode) => text.get(x) ?? (text.set(x, new Set(words(nodeText(x)))), text.get(x)!)
   const sameMedia = (o: SlideNode, n: SlideNode) => o.nodeType === 'picture' && n.nodeType === 'picture' && samePicture(pictureBytes(oc.pres, oc.slide, o), pictureBytes(nc.pres, nc.slide, n))
   const alike = (o: SlideNode, n: SlideNode) =>
-    o.name === n.name || jaccard(tok(o), tok(n)) >= 0.3 || iou(boxOf(o), boxOf(n)) >= 0.3 || sameMedia(o, n) ||
+    sameName(o, n) || jaccard(tok(o), tok(n)) >= 0.3 || iou(boxOf(o), boxOf(n)) >= 0.3 || sameMedia(o, n) ||
     (!!o.placeholder && o.placeholder.type === n.placeholder?.type && o.placeholder.idx === n.placeholder?.idx)
+  // Ids are kept across saves by PowerPoint, Keynote, python-pptx…; a Google Slides export renumbers
+  // them (numberedName): there the same id needs much more than a passing likeness to be the same shape.
+  const strongly = (o: SlideNode, n: SlideNode) =>
+    (tok(o).size > 0 && jaccard(tok(o), tok(n)) >= 0.6) || sameMedia(o, n) || iou(boxOf(o), boxOf(n)) >= 0.6
   const byId = new Map(olds.map((o) => [o.id, o]))
   for (const n of news) {
     const o = byId.get(n.id)
-    if (o && freeO.has(o) && o.nodeType === n.nodeType && alike(o, n)) take(o, n)
+    if (!o || !freeO.has(o) || o.nodeType !== n.nodeType) continue
+    if (numberedName(n.name) || numberedName(o.name) ? strongly(o, n) : alike(o, n)) take(o, n)
   }
   // Same placeholder (title, body idx…), then same unique name.
   for (const n of [...freeN]) {
@@ -715,6 +729,7 @@ function pairShapes(olds: SlideNode[], news: SlideNode[], oc: ShapeCtx, nc: Shap
     if (o) take(o, n)
   }
   for (const n of [...freeN]) {
+    if (numberedName(n.name)) continue
     const os = [...freeO].filter((x) => x.name === n.name && x.nodeType === n.nodeType)
     if (os.length === 1 && news.filter((x) => x.name === n.name).length === 1) take(os[0], n)
   }
@@ -733,7 +748,7 @@ function pairShapes(olds: SlideNode[], news: SlideNode[], oc: ShapeCtx, nc: Shap
   for (const n of freeN) {
     for (const o of freeO) {
       if (o.nodeType !== n.nodeType) continue
-      const s = 0.5 * jaccard(tok(o), tok(n)) + 0.3 * iou(boxOf(o), boxOf(n)) + (sameMedia(o, n) ? 0.4 : 0) + (o.name === n.name ? 0.1 : 0)
+      const s = 0.5 * jaccard(tok(o), tok(n)) + 0.3 * iou(boxOf(o), boxOf(n)) + (sameMedia(o, n) ? 0.4 : 0) + (sameName(o, n) ? 0.1 : 0)
       if (s >= 0.4) scored.push([s, o, n])
     }
   }
