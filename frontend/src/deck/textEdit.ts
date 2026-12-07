@@ -302,6 +302,15 @@ export function watchBullets(container: HTMLElement) {
     newItemAbove(container, e)
     removeBullet(container, e)
   })
+  // Backspace on the first line: WebKit sends no beforeinput when nothing editable comes before the
+  // caret (just the bullet), so the key itself drops the bullet too.
+  container.addEventListener('keydown', (e) => {
+    if (e.key !== 'Backspace' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing) return
+    const p = bulletedLineAtCaret(container)
+    if (!p) return
+    e.preventDefault()
+    dropBullet(container, p)
+  })
   container.addEventListener('input', () => syncBullets(container))
 }
 
@@ -352,6 +361,11 @@ function removeBullet(container: HTMLElement, e: InputEvent) {
   const p = bulletedLineAtCaret(container)
   if (!p) return
   e.preventDefault()
+  dropBullet(container, p)
+}
+
+/** Remove a paragraph's bullet (it saves as `noBullet`). */
+function dropBullet(container: HTMLElement, p: HTMLElement) {
   ownBullet(p)!.remove()
   p.setAttribute(NO_BULLET, '')
   syncBullets(container)
