@@ -6,7 +6,7 @@
  *   switch this chat to the API key when one is set.
  * Only when the status is certain: an unknown status (still checking, or a CLI too old to report
  * its sign-in) never blocks. It checks again when the app window comes back to the front (after
- * installing or signing in in Terminal) and on "Check again"; the backend then also re-reads the
+ * installing or signing in in Terminal / PowerShell) and on "Check again"; the backend then also re-reads the
  * login shell's PATH (see backend login_path.rs), so a new install is found without a restart.
  */
 
@@ -19,7 +19,10 @@ import { chatPosture } from './posture'
 
 export type AgentBlock = { kind: 'missing'; command: string } | { kind: 'signedOut'; keyAvailable: boolean }
 
-const INSTALL_COMMAND = 'curl -fsSL https://claude.ai/install.sh | bash'
+/** Windows: PowerShell and its installer; macOS / Linux: Terminal and the shell script. */
+const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
+const SHELL = isWindows ? 'PowerShell' : 'Terminal'
+const INSTALL_COMMAND = isWindows ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
 const INSTALL_PAGE = 'https://claude.com/claude-code'
 
 /** Why the agent can't run with this auth (null: it can, or the status isn't known). */
@@ -75,7 +78,7 @@ export function AgentSetupCard({ chat, block }: { chat: Chat; block: AgentBlock 
   const refreshStatus = useAgent((s) => s.refreshStatus)
   const checking = useAgent((s) => s.statusLoading)
   const openSettings = useAgent((s) => s.openSettings)
-  // Back from Terminal (installed / signed in): check again.
+  // Back from Terminal / PowerShell (installed / signed in): check again.
   useEffect(() => {
     const again = () => { if (document.visibilityState === 'visible') void useAgent.getState().refreshStatus() }
     window.addEventListener('focus', again)
@@ -96,9 +99,10 @@ export function AgentSetupCard({ chat, block }: { chat: Chat; block: AgentBlock 
         {block.kind === 'missing' ? (
           <>
             <div className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ink"><TerminalSquare size={15} /> Install Claude Code to use the agent</div>
-            <p className="mb-2">The agent runs on Claude Code. Install it in Terminal — this checks again by itself when you come back:</p>
+            <p className="mb-2">The agent runs on Claude Code. Install it in {SHELL} — this checks again by itself when you come back:</p>
             <CopyLine text={INSTALL_COMMAND} />
-            <p className="mb-2.5 mt-2">Then run <code className="rounded bg-black/5 px-1">claude</code> once in Terminal and sign in (a Claude subscription, or an Anthropic API key).</p>
+            {isWindows && <p className="mt-1.5 text-[11px] text-ink-3">Claude Code on Windows also needs Git for Windows (git-scm.com) — install it first if you don’t have it.</p>}
+            <p className="mb-2.5 mt-2">Then run <code className="rounded bg-black/5 px-1">claude</code> once in {SHELL} and sign in (a Claude subscription, or an Anthropic API key).</p>
             <div className="flex flex-wrap items-center gap-2">
               {checkAgain}
               <a className="btn-ghost h-7 gap-1 border border-hair px-2.5 text-xs" href={INSTALL_PAGE} target="_blank" rel="noreferrer"><ExternalLink size={12} /> Other ways to install</a>
@@ -110,7 +114,7 @@ export function AgentSetupCard({ chat, block }: { chat: Chat; block: AgentBlock 
         ) : (
           <>
             <div className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ink"><TerminalSquare size={15} /> Sign in to Claude Code</div>
-            <p className="mb-2">Claude Code is installed but not signed in. In Terminal, run this and sign in when it asks (or type <code className="rounded bg-black/5 px-1">/login</code>):</p>
+            <p className="mb-2">Claude Code is installed but not signed in. In {SHELL}, run this and sign in when it asks (or type <code className="rounded bg-black/5 px-1">/login</code>):</p>
             <CopyLine text="claude" />
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               {checkAgain}
