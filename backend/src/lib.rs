@@ -18,6 +18,8 @@ mod claude_cli;
 mod clipboard;
 mod conversation_split;
 mod conversations;
+/// Dragging files out to other apps (the desktop shell sets the native drag).
+pub mod drag_out;
 mod error;
 mod events;
 mod file_ops;
@@ -169,7 +171,8 @@ pub async fn run_server(listener: std::net::TcpListener, config: ServerConfig, r
         .merge(mcp::routes())
         .merge(settings::routes())
         .merge(conversations::routes())
-        .merge(clipboard::routes());
+        .merge(clipboard::routes())
+        .merge(drag_out::routes());
 
     let static_files = ServeDir::new(&frontend_dist).not_found_service(ServeFile::new(frontend_dist.join("index.html")));
 

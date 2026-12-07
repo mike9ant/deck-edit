@@ -27,6 +27,8 @@ import { NoteCountBadge } from '../notes/NoteCountBadge'
 import { useCompare } from '../deck/compareStore'
 import { openMdCompare } from '../viewers/mdCompareStore'
 import { ageLabel, changedTitle } from './fileAge'
+import { activeDragOut, startDragOut, useDragOut } from './dragOut'
+import { api } from '../api/client'
 
 const MOVE_TYPE = 'application/x-deckedit-paths'
 const TIMES_KEY = 'deckedit-tree-times'
@@ -91,6 +93,9 @@ interface TreeCtxValue {
   activePath: string | null
   /** The time "changed … ago" is counted from (refreshed every half minute); null when hidden. */
   now: number | null
+  /** Native file drags (desktop): rows aren't the page's draggables; a press and a move start one. */
+  nativeOut: boolean
+  onRowPointerDown(n: TreeNode, e: React.PointerEvent): void
   onRowClick(n: TreeNode, e: React.MouseEvent, onName: boolean): void
   onRowDoubleClick(n: TreeNode): void
   toggle(path: string): void
@@ -102,6 +107,8 @@ const TreeCtx = createContext<TreeCtxValue>(null as never)
 export function FileTree() {
   const { tree, treeError, refreshTree, projectId, openFile, keepTab, toast, activePath, setFilesCollapsed } = useApp()
   const [selected, setSelected] = useState<string[]>([])
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const [editing, setEditing] = useState<string | null>(null)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [confirm, setConfirm] = useState<string[] | null>(null)
@@ -127,6 +134,18 @@ export function FileTree() {
   const [hover, setHover] = useState<DeckHover | null>(null)
   /** A deck being dragged: our own copy of its row follows the pointer, saying what a drop does now. */
   const [ghost, setGhost] = useState<string | null>(null)
+  /** A native drag (desktop: dragOut.ts) is under way: its own picture shows the name; ours only the action. */
+  const [nativeDrag, setNativeDrag] = useState(false)
+  // A native drag gives the page no dragend: when the app says it's over (dropped elsewhere, or cancelled), tidy up.
+  const dragOutPaths = useDragOut((s) => s.paths)
+  useEffect(() => {
+    if (dragOutPaths || !nativeDrag) return
+    dragging.current = []
+    setNativeDrag(false)
+    setHover(null)
+    setDropDir(null)
+    setGhost(null)
+  }, [dragOutPaths, nativeDrag])
   const anchor = useRef<string | null>(null)
   const lastClick = useRef<{ path: string; t: number } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -223,6 +242,11 @@ export function FileTree() {
     const paths = selected.includes(n.path) ? selected : [n.path]
     if (!selected.includes(n.path)) setSelected([n.path])
     e.dataTransfer.setData(MOVE_TYPE, JSON.stringify(paths))
+    // A browser (Chrome): a single file dragged to the desktop downloads it.
+    const one = byPath.get(paths[0])
+    if (projectId && paths.length === 1 && one?.kind === 'file') {
+      e.dataTransfer.setData('DownloadURL', `application/octet-stream:${one.name}:${location.origin}${api.fileUrl(projectId, one.path)}`)
+    }
     dragging.current = paths
     // One deck: the browser's picture of the row is a snapshot (it can't show the drop's action, and
     // it covers the row under it) — show our own instead (DragGhost), with the action in it.
@@ -234,6 +258,39 @@ export function FileTree() {
     if (paths.length === 1 && docKind(paths[0]) === 'image') e.dataTransfer.setData('application/x-deckedit-path', paths[0])
     e.dataTransfer.effectAllowed = 'copyMove'
   }
+
+  // The desktop app: rows aren't the page's draggables — a press and a move start a native file drag
+  // (to Finder, a browser, Slack, another app), which the tree still treats as its own back over the
+  // window (dragOut.ts): moving into folders, comparing.
+  const nativeOut = useDragOut((s) => s.native)
+  const pressed = useRef<{ node: TreeNode; x: number; y: number } | null>(null)
+  const onRowPointerDown = (n: TreeNode, e: React.PointerEvent) => {
+    if (!nativeOut || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || editing === n.path) return
+    pressed.current = { node: n, x: e.clientX, y: e.clientY }
+  }
+  useEffect(() => {
+    if (!nativeOut) return
+    const move = (e: PointerEvent) => {
+      const p = pressed.current
+      if (!p) return
+      if (!(e.buttons & 1)) return void (pressed.current = null)
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) return
+      pressed.current = null
+      const paths = selectedRef.current.includes(p.node.path) ? selectedRef.current : [p.node.path]
+      if (!selectedRef.current.includes(p.node.path)) setSelected([p.node.path])
+      if (!projectId || !startDragOut(projectId, paths, paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`)) return
+      dragging.current = paths
+      setNativeDrag(true)
+      if (paths.length === 1 && (isDeck(paths[0]) || isMd(paths[0]))) setGhost(paths[0])
+    }
+    const up = () => { pressed.current = null }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+  }, [nativeOut, projectId])
 
   const createFolder = async () => {
     if (!projectId) return
@@ -286,15 +343,22 @@ export function FileTree() {
     setHover(null)
     setGhost(null)
     dragging.current = []
+    // The tree's own drag: the page's (MOVE_TYPE), or a native one back over the window (dragOut.ts).
+    const native = activeDragOut()
+    const own = e.dataTransfer.getData(MOVE_TYPE) || (native ? JSON.stringify(native) : '')
+    if (native) {
+      useDragOut.getState().set(null)
+      setNativeDrag(false)
+    }
     // A deck dropped on the right half of another deck (a Markdown file on another): compare the two.
-    if (compareWith && e.dataTransfer.getData(MOVE_TYPE)) {
+    if (compareWith && own) {
       e.preventDefault()
       if (isMd(compareWith.path)) void openMdCompare(projectId, compareWith.path, { kind: 'file', path: compareWith.from })
       else void useCompare.getState().openFiles(projectId, compareWith.from, compareWith.path)
       return
     }
     // Rows dragged within the tree: move them.
-    const moving = e.dataTransfer.getData(MOVE_TYPE)
+    const moving = own
     if (moving) {
       e.preventDefault()
       const plan = planMove(JSON.parse(moving) as string[], dir)
@@ -335,14 +399,14 @@ export function FileTree() {
     })()
   }
 
-  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, justAdded, activePath, now: showTimes ? now : null, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
+  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, justAdded, activePath, now: showTimes ? now : null, nativeOut, onRowPointerDown, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
 
   return (
     <div
       className="relative flex h-full min-h-0 flex-col bg-paper"
       onDragOver={(e) => {
         if (!projectId) return
-        const internal = e.dataTransfer.types.includes(MOVE_TYPE)
+        const internal = e.dataTransfer.types.includes(MOVE_TYPE) || !!activeDragOut()
         if (!internal && !isOsFileDrag(e.dataTransfer)) return
         e.preventDefault()
         // One deck over another deck's row: its right half compares them.
@@ -428,6 +492,7 @@ export function FileTree() {
         <DragGhost
           path={ghost}
           action={hover?.path && hover.zone === 'compare' ? 'compare' : dropDir !== null && dropDir !== parentOf(ghost) ? 'move' : null}
+          bare={nativeDrag}
         />
       )}
       {hover?.zone === 'compare' ? (
@@ -456,8 +521,10 @@ const BLANK_DRAG_IMAGE = (() => {
  * The dragged deck's row, following the pointer: its name, then what dropping it now does —
  * "Compare" (on another deck's right half), "Move here" (into another folder), or nothing.
  */
-function DragGhost({ path, action }: { path: string; action: 'compare' | 'move' | null }) {
+function DragGhost({ path, action, bare }: { path: string; action: 'compare' | 'move' | null; bare?: boolean }) {
   const el = useRef<HTMLDivElement>(null)
+  const below = useRef(0)
+  below.current = bare ? 30 : 6 // under the native drag's own picture
   useEffect(() => {
     const at = (e: DragEvent) => {
       const g = el.current
@@ -465,7 +532,7 @@ function DragGhost({ path, action }: { path: string; action: 'compare' | 'move' 
       // Leaving the window, the browser reports (0, 0): hide until the pointer is back.
       const out = e.clientX === 0 && e.clientY === 0
       g.style.visibility = out ? 'hidden' : 'visible'
-      g.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 6}px)`
+      g.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + below.current}px)`
     }
     window.addEventListener('dragover', at)
     window.addEventListener('dragleave', at)
@@ -475,9 +542,14 @@ function DragGhost({ path, action }: { path: string; action: 'compare' | 'move' 
     }
   }, [])
   return (
-    <div ref={el} className="pointer-events-none fixed left-0 top-0 z-50 flex max-w-[320px] items-center gap-1.5 rounded-md border border-hair bg-white/95 px-2 py-1 text-[13px] shadow-lg" style={{ visibility: 'hidden' }}>
-      <span className="shrink-0">{icon(path)}</span>
-      <span className="flex min-w-0"><MiddleEllipsis name={baseName(path)} /></span>
+    <div
+      ref={el}
+      className={clsx('pointer-events-none fixed left-0 top-0 z-50 flex max-w-[320px] items-center gap-1.5 text-[13px]', !bare && 'rounded-md border border-hair bg-white/95 px-2 py-1 shadow-lg', bare && !action && 'hidden')}
+      style={{ visibility: 'hidden' }}
+    >
+      {/* (A native drag — desktop — has its own picture with the name: just the action here, below it.) */}
+      {!bare && <span className="shrink-0">{icon(path)}</span>}
+      {!bare && <span className="flex min-w-0"><MiddleEllipsis name={baseName(path)} /></span>}
       {action && (
         <span className={clsx('shrink-0 rounded px-1.5 py-px text-[11px] font-semibold text-white', action === 'compare' ? 'bg-amber-600' : 'bg-ink')}>
           {action === 'compare' ? 'Compare' : 'Move here'}
@@ -558,8 +630,9 @@ function Row({ node, depth, siblings }: { node: TreeNode; depth: number; sibling
       )}
       style={{ paddingLeft: 8 + depth * 14 + (isDir ? 0 : 17) }}
       title={node.path}
-      draggable={!isEditing}
+      draggable={!isEditing && !c.nativeOut}
       onDragStart={(e) => c.onDragStart(node, e)}
+      onPointerDown={(e) => c.onRowPointerDown(node, e)}
       onClick={(e) => c.onRowClick(node, e, !!(e.target as HTMLElement).closest('[data-name]'))}
       onDoubleClick={() => c.onRowDoubleClick(node)}
     >

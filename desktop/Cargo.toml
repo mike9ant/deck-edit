@@ -14,3 +14,7 @@ deck-edit = { path = "../backend" }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 tracing = "0.1"
+
+# Dragging files out of the app to Finder / Explorer and other apps (backend drag_out.rs).
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+drag = "2.1"

@@ -56,6 +56,10 @@ export const api = {
   clipboardRich: () => json<{ html: string | null; text: string | null }>('POST', '/clipboard/rich'),
 
   tree: (pid: string) => json<TreeNode[]>('GET', `/projects/${pid}/tree`),
+  /** Whether files can be dragged out to other apps (the desktop app; components/dragOut.ts). */
+  dragOutAvailable: () => json<{ native: boolean }>('GET', '/drag-out'),
+  /** Start a native drag of these project files, with this picture (a PNG data URL). */
+  dragOut: (pid: string, paths: string[], image: string) => json<{ ok: boolean }>('POST', `/projects/${pid}/drag-out`, { paths, image }),
   fileUrl: (pid: string, path: string) => `/api/projects/${pid}/file?${q(path)}`,
   async readFile(pid: string, path: string): Promise<{ bytes: ArrayBuffer; etag: string }> {
     const res = await fetch(`/api/projects/${pid}/file?${q(path)}`, { cache: 'no-store' })

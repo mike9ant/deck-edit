@@ -108,6 +108,29 @@ fn flush_page_then(window: tauri::WebviewWindow<Wry>, then: impl FnOnce() + Send
     });
 }
 
+/// Dragging files out of the Files list (backend drag_out.rs): the page asks as the drag starts; a
+/// native drag of the project's files starts here (on the main thread, while the button is still
+/// down), and the page hears when it ends (`window.__deckeditDragOutEnded`, frontend dragOut.ts).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn set_drag_out(window: tauri::WebviewWindow<Wry>) {
+    deck_edit::drag_out::set_handler(move |paths, png| {
+        let w = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let page = w.clone();
+                let ended = move |result: drag::DragResult, _at: drag::CursorPosition| {
+                    let how = if matches!(result, drag::DragResult::Dropped) { "dropped" } else { "cancelled" };
+                    let _ = page.eval(&format!("window.__deckeditDragOutEnded?.('{how}')"));
+                };
+                if let Err(e) = drag::start_drag(&w, drag::DragItem::Files(paths), drag::Image::Raw(png), ended, drag::Options::default()) {
+                    tracing::warn!("drag out: {e}");
+                    let _ = w.eval("window.__deckeditDragOutEnded?.('failed')");
+                }
+            })
+            .map_err(|e| e.to_string())
+    });
+}
+
 fn main() {
     // The login shell's PATH (an app opened from the Finder gets a bare one): see login_path.rs.
     deck_edit::login_path::adopt_at_startup();
@@ -165,6 +188,8 @@ fn main() {
                 .build()?;
             #[cfg(target_os = "macos")]
             menu_bar::poll_menu_state(window.clone());
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            set_drag_out(window.clone());
 
             // The page's address carries this build's stamp: a page the web view saved before (when the
             // server didn't yet tell it to check again) is never used for a newer build.
