@@ -3,6 +3,9 @@
 @tailwind utilities;
 
 html, body, #root { height: 100%; }
+/* The app fills the window and its panels scroll on their own: the page itself never scrolls (a
+   popup reaching past the bottom edge would otherwise let it, and leave it scrolled; see main.tsx). */
+html, body, #root { overflow: hidden; overscroll-behavior: none; }
 body { margin: 0; -webkit-font-smoothing: antialiased; }
 
 @layer components {

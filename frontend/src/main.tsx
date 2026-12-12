@@ -20,7 +20,23 @@ for (const store of [localStorage, sessionStorage]) {
   }
 }
 
-createRoot(document.getElementById('root')!).render(
+// The page never scrolls (index.css): the panels scroll on their own. A focus or scrollIntoView can
+// still scroll a clipping box, the page included — put it straight back.
+const root = document.getElementById('root')!
+const pinned = new Set<Element>([document.documentElement, document.body, root])
+document.addEventListener(
+  'scroll',
+  (e) => {
+    const el = e.target === document ? document.scrollingElement : e.target
+    if (el instanceof Element && pinned.has(el) && (el.scrollTop || el.scrollLeft)) {
+      el.scrollTop = 0
+      el.scrollLeft = 0
+    }
+  },
+  true,
+)
+
+createRoot(root).render(
   <StrictMode>
     <App />
   </StrictMode>,
