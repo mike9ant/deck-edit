@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Eye, EyeOff, ExternalLink, GitCompareArrows, Loader2, Pencil, X } from 'lucide-react'
+import { Eye, ExternalLink, GitCompareArrows, Loader2, Pencil, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../api/client'
 import { useFileVersion } from '../store/fileVersions'
@@ -360,8 +360,7 @@ export function ImageView({ pid, path }: { pid: string; path: string }) {
         <SelectToolButton active={!noteMode} onSelect={() => setNoteMode(false)} />
         <span className="ml-2 truncate text-xs text-ink-3">{natural ? `${natural.w} × ${natural.h}` : ''}</span>
         <div className="ml-auto flex items-center gap-2 text-xs text-ink-3">
-          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} />
-          <button className="icon-btn" onClick={() => setShowResolved(!showResolved)} title={showResolved ? 'Hide resolved notes' : 'Show resolved notes'}>{showResolved ? <Eye size={15} /> : <EyeOff size={15} />}</button>
+          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} showResolved={showResolved} onShowResolved={setShowResolved} />
           <div className="h-5 w-px bg-hair" />
           <button className="tool-btn" title="Open with the default app" onClick={() => void api.openExternal(pid, path)}><ExternalLink size={14} /> Open</button>
         </div>

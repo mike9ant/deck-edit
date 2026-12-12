@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bot, FolderPlus, PanelLeftOpen, Pin, Presentation, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Bot, FolderPlus, PanelLeftOpen, Pin, Presentation, X } from 'lucide-react'
 import { TabStrip } from './components/TabStrip'
 import { EditNotice } from './components/EditNotice'
 import clsx from 'clsx'
@@ -34,6 +34,7 @@ import { markChangedOnFileEvent } from './store/tabKeeping'
 import { useMenuActions, type MenuAction } from './desktopMenu'
 import { flushTextSaves } from './viewers/textEdits'
 import { api } from './api/client'
+import { NAV_KEYS, useNav } from './store/navHistory'
 
 export default function App() {
   const { projectId, projects, loadProjects, widths, setWidth, filesCollapsed, setFilesCollapsed, chatCollapsed, setChatCollapsed, activePath } = useApp()
@@ -196,6 +197,21 @@ export default function App() {
   )
 }
 
+/** Back / forward through the files and slides you've been on (store/navHistory.ts). */
+function NavButtons() {
+  const { canBack, canForward, back, forward } = useNav()
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-0.5 px-1" data-nav-buttons="">
+      <button className="icon-btn h-6 w-6" disabled={!canBack} title={`Back — the file or slide you were on before (${NAV_KEYS.back})`} onClick={back}>
+        <ArrowLeft size={14} />
+      </button>
+      <button className="icon-btn h-6 w-6" disabled={!canForward} title={`Forward (${NAV_KEYS.forward})`} onClick={forward}>
+        <ArrowRight size={14} />
+      </button>
+    </div>
+  )
+}
+
 /**
  * The open files. When they don't fit: no scrollbar — the wheel scrolls them sideways, and ‹ / ›
  * appear on the side with more tabs. The active tab is kept in view.
@@ -207,6 +223,7 @@ function DocTabs() {
   if (!tabs.length) return null
   return (
     <div className="flex h-9 shrink-0 items-end border-b border-hair bg-paper">
+    <NavButtons />
     <TabStrip active={activePath} count={tabs.length}>
       {tabs.map((t) => {
         const preview = !kept.includes(t)

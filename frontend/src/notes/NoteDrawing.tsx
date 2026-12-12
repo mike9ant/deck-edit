@@ -14,7 +14,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { BotMessageSquare, MapPin, MousePointer2, PenLine } from 'lucide-react'
+import { BotMessageSquare, Eye, EyeOff, MapPin, MousePointer2, PenLine } from 'lucide-react'
 import clsx from 'clsx'
 import type { Stroke } from '../api/types'
 import { useNotes, type NoteTool } from '../store/notesStore'
@@ -26,7 +26,13 @@ const TOOLS: { id: NoteTool; label: string; hint: string; icon: typeof MapPin }[
   { id: 'draw', label: 'Draw a mark', hint: 'Circle or mark an area — the agent focuses there', icon: PenLine },
 ]
 
-export function NoteToolButton({ active, onToggle }: { active: boolean; onToggle(): void }) {
+export function NoteToolButton({ active, onToggle, showResolved, onShowResolved }: {
+  active: boolean
+  onToggle(): void
+  /** Resolved notes shown too (the eye at the group's end; absent: no eye). */
+  showResolved?: boolean
+  onShowResolved?(v: boolean): void
+}) {
   const tool = useNotes((s) => s.tool)
   const setTool = useNotes((s) => s.setTool)
   /** A tool's button: turns note mode on with it, switches to it, or (already on with it) turns note mode off. */
@@ -59,6 +65,19 @@ export function NoteToolButton({ active, onToggle }: { active: boolean; onToggle
           <t.icon size={14} />
         </button>
       ))}
+      {onShowResolved && (
+        <>
+          <span className="mx-0.5 h-4 w-px bg-hair" />
+          <button
+            className={clsx('icon-btn h-6 w-6', active && 'hover:bg-amber-100')}
+            aria-pressed={!!showResolved}
+            title={showResolved ? 'Resolved AI notes are shown — click to hide them' : 'Resolved AI notes are hidden — click to show them too'}
+            onClick={() => onShowResolved(!showResolved)}
+          >
+            {showResolved ? <Eye size={14} /> : <EyeOff size={14} />}
+          </button>
+        </>
+      )}
     </div>
   )
 }

@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical,
-  AlignStartHorizontal, AlignStartVertical, ExternalLink, Eye, EyeOff, Loader2, MessageSquareText, Redo2, Type, Undo2, Sparkles, X,
+  AlignStartHorizontal, AlignStartVertical, ExternalLink, Loader2, MessageSquareText, Plus, Redo2, Type, Undo2, Sparkles, X,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useDecks, deckKey, flushDeck, flushDeckSaves } from './deckStore'
@@ -32,7 +32,8 @@ import { useChat } from '../store/chatStore'
 import { api } from '../api/client'
 import { compareForAgent, reviewUnsaved, useCompare } from './compareStore'
 import { BaseSlideView, CompareBar, DiffOverlay, SlideFrame, useCompareDiff, type SlideMark } from './CompareView'
-import { CommentMarkers, useDeckComments } from './CommentsView'
+import { CommentDraft, CommentMarkers, CommentPlacer, useDeckComments } from './CommentsView'
+import { addComment, deleteComment, type DeckComment } from './comments'
 import { AppliedNote, ReviewHeader } from './ReviewView'
 import { reviewItems, rowItems, rowKey, rowState, shapeKey, type Decision, type Decisions } from './review'
 import type { SlideDiff } from './deckDiff'
@@ -103,8 +104,11 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
   const [fmt, setFmt] = useState<FormatState | null>(null)
   const editOff = useEditMode() === 'off'
   // PowerPoint review comments: counted always (toolbar, thumbnails), shown on the slide when toggled on.
-  const comments = useDeckComments(session?.pres)
+  const comments = useDeckComments(session?.pres, session?.version)
   const [showComments, setShowComments] = useState(false)
+  /** Adding a comment: placing it (a click on the slide), then writing it there. */
+  const [commenting, setCommenting] = useState<null | 'placing' | { x: number; y: number }>(null)
+  useEffect(() => setCommenting(null), [session?.slideIndex])
   const compare = useCompare((s) => s.compares[key])
   useCompareDiff(session, compare)
   useFindShortcuts(key)
@@ -130,7 +134,7 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
     return {
       'new-text-box': { enabled: editable && !fromView, run: () => { setNoteMode(false); actions.current.addTextBox() } },
       'note-for-ai': { enabled: !!pres, checked: noteMode, run: () => setNoteMode(!noteMode) },
-      'toggle-comments': { enabled: comments.size > 0, checked: showComments && comments.size > 0, run: () => setShowComments(!showComments) },
+      'toggle-comments': { enabled: true, checked: showComments, run: () => setShowComments(!showComments) },
       'toggle-resolved': { enabled: !!pres, checked: showResolved, run: () => setShowResolved(!showResolved) },
       'next-slide': { enabled: !!pres && i < pres.slides.length - 1, run: () => go(i + 1) },
       'prev-slide': { enabled: !!pres && i > 0, run: () => go(i - 1) },
@@ -239,6 +243,42 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
     />
   ) : null
   const slideComments = (current && comments.get(current.id)) ?? []
+  /** Post a new comment on the slide in view (written into the deck: undoable, saved). */
+  const postComment = async (at: { x: number; y: number }, text: string, author: string) => {
+    const sid = current?.id
+    if (!sid) return
+    const ok = await useDecks.getState().applyCustom(
+      key,
+      `Slide ${session.slideIndex + 1}: added a comment (${author}): "${text.length > 120 ? `${text.slice(0, 119)}…` : text}"`,
+      (p, [id]) => {
+        const sl = p.slides.find((x) => x.id === id)
+        if (!sl) throw new Error('the slide is gone')
+        return addComment(p, sl, { text, author, x: at.x, y: at.y })
+      },
+      undefined,
+      [sid],
+    )
+    if (ok) {
+      setCommenting(null)
+      setShowComments(true)
+    }
+  }
+  /** Delete a comment on the slide in view (undoable). */
+  const deleteSlideComment = async (c: DeckComment) => {
+    const sid = current?.id
+    if (!sid) return false
+    return useDecks.getState().applyCustom(
+      key,
+      `Slide ${session.slideIndex + 1}: deleted a comment (${c.author}): "${c.text.length > 120 ? `${c.text.slice(0, 119)}…` : c.text}"`,
+      (p, [id]) => {
+        const sl = p.slides.find((x) => x.id === id)
+        if (!sl) throw new Error('the slide is gone')
+        return deleteComment(p, sl, c.id)
+      },
+      undefined,
+      [sid],
+    )
+  }
   // The slide itself: new, or moved (with marks on, a frame around it says so).
   const slideMark: SlideMark | undefined = !compare?.marks || !diffRow ? undefined
     : diffRow.status === 'added' ? { kind: 'added', label: 'Added slide' }
@@ -293,10 +333,11 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-xs text-ink-3">
           {/* Notes for the agent — not an editing tool, so they sit apart from the edit tools. */}
-          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} />
-          {comments.size > 0 && (
+          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} showResolved={showResolved} onShowResolved={setShowResolved} />
+          {/* Comments: one control — the left part shows / hides them, the + adds one. */}
+          <div className={clsx('flex h-7 shrink-0 items-center rounded-md border', showComments || commenting ? 'border-sky-300 bg-sky-50' : 'border-hair')} role="group" aria-label="Comments">
             <button
-              className={clsx('tool-btn', showComments && 'bg-sky-100 text-sky-800 hover:bg-sky-100')}
+              className={clsx('tool-btn h-6 rounded-r-none px-1.5', showComments && 'text-sky-800 hover:bg-sky-100')}
               aria-pressed={showComments}
               title={`${showComments ? 'Hide' : 'Show'} the deck's review comments (${[...comments.values()].reduce((n, c) => n + c.length, 0)} in all) — this slide has ${slideComments.length || 'none'}`}
               onClick={() => setShowComments(!showComments)}
@@ -305,10 +346,17 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
               <span className="tb-label">Comments</span>
               {slideComments.length > 0 && <span className={clsx('rounded-full px-1.5 text-[10px] font-semibold leading-4', showComments ? 'bg-sky-600 text-white' : 'bg-sky-100 text-sky-800')}>{slideComments.length}</span>}
             </button>
-          )}
-          <button className="icon-btn" onClick={() => setShowResolved(!showResolved)} title={showResolved ? 'Hide resolved notes' : 'Show resolved notes'}>
-            {showResolved ? <Eye size={15} /> : <EyeOff size={15} />}
-          </button>
+            <span className="h-4 w-px bg-hair" />
+            <button
+              className={clsx('icon-btn h-6 w-6 rounded-l-none', commenting ? 'bg-sky-200 text-sky-900 hover:bg-sky-200' : showComments && 'hover:bg-sky-100')}
+              title="Add a comment on this slide — click where it goes (saved in the deck, for people who open it; not a note for the AI)"
+              aria-pressed={!!commenting}
+              data-add-comment=""
+              onClick={() => { setNoteMode(false); setShowComments(true); setCommenting(commenting ? null : 'placing') }}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
           <div className="h-5 w-px bg-hair" />
           {session.saving ? <span className="flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Saving…</span> : session.dirty ? (
             <button
@@ -369,12 +417,16 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
                 showResolved={showResolved}
                 registerActions={(a) => (actions.current = a)}
                 onFormat={setFmt}
-                overlay={(diffMarks || findOpen || (showComments && slideComments.length > 0)) ? (scale) => (
+                overlay={(diffMarks || findOpen || commenting || (showComments && slideComments.length > 0)) ? (scale) => (
                   <>
                     {diffMarks && diffRow.shapes.length > 0 && <DiffOverlay shapes={diffRow.shapes} scale={scale} side="after" focus={compare.hover} ratio={ratio} />}
                     {diffMarks && slideMark && <SlideFrame mark={slideMark} />}
                     {findOpen && <FindMarks deckKey={key} slideIndex={session.slideIndex} scale={scale} />}
-                    {showComments && current && slideComments.length > 0 && <CommentMarkers comments={slideComments} slide={current} scale={scale} slideW={pres.width} />}
+                    {showComments && current && slideComments.length > 0 && <CommentMarkers comments={slideComments} slide={current} scale={scale} slideW={pres.width} onDelete={deleteSlideComment} />}
+                    {commenting === 'placing' && <CommentPlacer scale={scale} onPlace={setCommenting} onCancel={() => setCommenting(null)} />}
+                    {commenting && commenting !== 'placing' && (
+                      <CommentDraft at={commenting} scale={scale} onCancel={() => setCommenting(null)} onPost={(text, author) => postComment(commenting, text, author)} />
+                    )}
                   </>
                 ) : undefined}
               />

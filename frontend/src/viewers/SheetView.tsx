@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ExternalLink, Eye, EyeOff, Loader2 } from 'lucide-react'
+import { ExternalLink, Loader2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../api/client'
 import { useFileVersion } from '../store/fileVersions'
@@ -179,8 +179,7 @@ export function SheetView({ pid, path }: { pid: string; path: string }) {
         <span className="w-14 shrink-0 rounded border border-hair bg-white px-1.5 py-0.5 text-center font-mono text-ink-2">{sel ? `${colName(sel.c)}${sel.r}` : '—'}</span>
         <span className={clsx('min-w-0 flex-1 truncate font-mono', selCell?.kind === 'formula' ? 'text-ink-3 italic' : 'text-ink')}>{selCell?.raw ?? ''}</span>
         <SelectToolButton active={!noteMode} onSelect={() => setNoteMode(false)} />
-        <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} />
-        <button className="icon-btn" onClick={() => setShowResolved(!showResolved)} title={showResolved ? 'Hide resolved notes' : 'Show resolved notes'}>{showResolved ? <Eye size={15} /> : <EyeOff size={15} />}</button>
+        <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} showResolved={showResolved} onShowResolved={setShowResolved} />
         <div className="h-5 w-px bg-hair" />
         <span className="shrink-0 text-ink-3">read-only preview</span>
         <button className="tool-btn" title="Open in Excel / Numbers" onClick={() => void api.openExternal(pid, path)}><ExternalLink size={14} /> Open</button>

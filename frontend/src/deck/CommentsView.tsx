@@ -1,25 +1,117 @@
 /**
  * Review comments on the slide (toggled from the deck toolbar): a marker with the author's
  * initials where each comment sits — at the shape it's about, else at its spot — and its thread
- * (text, replies, who and when) on click. Read-only.
+ * (text, replies, who and when) on click. A new comment: "Add comment", a click where it goes, the
+ * text (written into the deck: comments.ts addComment).
  */
 
-import { useEffect, useState } from 'react'
-import { MessageSquareText, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { MessageSquarePlus, MessageSquareText, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
 import type { PresentationData, SlideData } from '@diceui/pptx-core'
 import { commentTime, readDeckComments, type DeckComment } from './comments'
 
-/** A deck's comments by slide part — loaded once per (re)load of the deck. */
-export function useDeckComments(pres: PresentationData | null | undefined): Map<string, DeckComment[]> {
+/** A deck's comments by slide part — read again when the deck changes (`version`: a comment added). */
+export function useDeckComments(pres: PresentationData | null | undefined, version = 0): Map<string, DeckComment[]> {
   const [comments, setComments] = useState<Map<string, DeckComment[]>>(new Map())
   useEffect(() => {
     if (!pres) return
     let live = true
     void readDeckComments(pres).then((c) => live && setComments(c))
     return () => { live = false }
-  }, [pres])
+  }, [pres, version])
   return comments
+}
+
+const AUTHOR_KEY = 'deckedit-comment-author'
+/** The name comments are posted under (asked once, remembered). */
+export const commentAuthor = () => localStorage.getItem(AUTHOR_KEY) ?? ''
+
+/** Placing a new comment: a click on the slide says where (`onPlace`, slide px); Esc cancels. */
+export function CommentPlacer({ scale, onPlace, onCancel }: { scale: number; onPlace(at: { x: number; y: number }): void; onCancel(): void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCancel()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+  return (
+    <div
+      className="absolute inset-0 z-[9] cursor-crosshair"
+      data-comment-placer=""
+      title="Click where the comment goes (Esc: cancel)"
+      onPointerDown={(e) => {
+        e.stopPropagation()
+        e.preventDefault()
+        const r = e.currentTarget.getBoundingClientRect()
+        onPlace({ x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale })
+      }}
+    />
+  )
+}
+
+/** A new comment being written, at its spot: the text (and the author's name, the first time). */
+export function CommentDraft({ at, scale, onPost, onCancel }: { at: { x: number; y: number }; scale: number; onPost(text: string, author: string): Promise<void> | void; onCancel(): void }) {
+  const [text, setText] = useState('')
+  const [author, setAuthor] = useState(commentAuthor)
+  const [askName, setAskName] = useState(() => !commentAuthor())
+  const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => box.current?.focus(), [])
+  const post = async () => {
+    if (!text.trim() || !author.trim() || busy) return
+    localStorage.setItem(AUTHOR_KEY, author.trim())
+    setBusy(true)
+    await onPost(text.trim(), author.trim())
+    setBusy(false)
+  }
+  const x = at.x * scale, y = at.y * scale
+  return (
+    <>
+      <div className="pointer-events-none absolute z-[9] flex h-5 w-5 items-center justify-center rounded-full rounded-bl-none border-2 border-white bg-sky-600 text-white shadow" style={{ left: x - 10, top: y - 10 }}>
+        <MessageSquarePlus size={10} />
+      </div>
+      <div
+        className="absolute z-[10] w-64 rounded-lg border border-hair bg-white p-2 text-xs shadow-xl"
+        style={{ left: Math.max(4, x - 230), top: y + 16 }}
+        data-comment-draft=""
+        onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Escape') onCancel()
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void post()
+        }}
+      >
+        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-ink-3">
+          <MessageSquarePlus size={12} className="text-sky-600" /> New comment
+          <button className="icon-btn ml-auto h-5 w-5" title="Cancel (Esc)" onClick={onCancel}><X size={12} /></button>
+        </div>
+        {askName && (
+          <input
+            className="input mb-1.5 w-full py-1 text-xs"
+            placeholder="Your name (shown with your comments)"
+            value={author}
+            onChange={(e) => setAuthor(e.target.value)}
+          />
+        )}
+        <textarea
+          ref={box}
+          className="h-20 w-full resize-none rounded border border-hair p-1.5 text-xs outline-none focus:border-sky-500"
+          placeholder="Comment — saved in the deck, for people who open it (not a note for the AI)"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <div className="mt-1.5 flex items-center gap-2">
+          {!askName && (
+            <button className="min-w-0 truncate text-[10px] text-ink-3 hover:text-ink" title="The name your comments are posted under — click to change it" onClick={() => setAskName(true)}>
+              as {author} · change
+            </button>
+          )}
+          <button className="btn-ghost ml-auto h-6 px-2" onClick={onCancel}>Cancel</button>
+          <button className="btn-primary h-6 bg-sky-600 px-2 hover:bg-sky-700" disabled={!text.trim() || !author.trim() || busy} onClick={() => void post()} title="Post it (⌘Enter)">Post</button>
+        </div>
+      </div>
+    </>
+  )
 }
 
 /** Where a comment's marker goes (slide px): the top-right of its shape, else its spot, else the slide's top-right corner. */
@@ -30,8 +122,18 @@ function anchorOf(c: DeckComment, slide: SlideData, slideW: number, i: number) {
   return { x: slideW - 12, y: 12 + i * 26 }
 }
 
-export function CommentMarkers({ comments, slide, scale, slideW }: { comments: DeckComment[]; slide: SlideData; scale: number; slideW: number }) {
+export function CommentMarkers({ comments, slide, scale, slideW, onDelete }: {
+  comments: DeckComment[]
+  slide: SlideData
+  scale: number
+  slideW: number
+  /** Delete a comment (undoable); absent: read-only. */
+  onDelete?(c: DeckComment): Promise<boolean>
+}) {
   const [open, setOpen] = useState<string | null>(null)
+  /** The comment whose deletion is being confirmed. */
+  const [confirming, setConfirming] = useState<string | null>(null)
+  useEffect(() => setConfirming(null), [open])
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null)
@@ -75,7 +177,12 @@ export function CommentMarkers({ comments, slide, scale, slideW }: { comments: D
           <div className="mb-1 flex items-center gap-1.5 text-[11px] text-ink-3">
             <MessageSquareText size={12} className="text-sky-600" />
             Comment{c.resolved ? ' · resolved' : ''}
-            <button className="icon-btn ml-auto h-5 w-5" title="Close (Esc)" onClick={() => setOpen(null)}><X size={12} /></button>
+            {onDelete && (
+              <button className="icon-btn ml-auto h-5 w-5 hover:text-red-600" title="Delete this comment (undo brings it back)" data-delete-comment="" onClick={() => setConfirming(c.id)}>
+                <Trash2 size={12} />
+              </button>
+            )}
+            <button className={clsx('icon-btn h-5 w-5', !onDelete && 'ml-auto')} title="Close (Esc)" onClick={() => setOpen(null)}><X size={12} /></button>
           </div>
           <div className="max-h-72 space-y-2 overflow-y-auto">
             {[{ author: c.author, created: c.created, text: c.text }, ...c.replies].map((m, k) => (
@@ -88,6 +195,19 @@ export function CommentMarkers({ comments, slide, scale, slideW }: { comments: D
               </div>
             ))}
           </div>
+          {confirming === c.id && onDelete && (
+            <div className="mt-2 flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-[11px] text-red-900" data-confirm-delete="">
+              <span className="min-w-0 flex-1">Delete this comment{c.replies.length ? ` and its ${c.replies.length} repl${c.replies.length > 1 ? 'ies' : 'y'}` : ''}?</span>
+              <button className="btn-ghost h-6 px-2" onClick={() => setConfirming(null)}>Cancel</button>
+              <button
+                className="btn-primary h-6 bg-red-600 px-2 hover:bg-red-700"
+                autoFocus
+                onClick={() => void onDelete(c).then((ok) => { if (ok) setOpen(null) })}
+              >
+                Delete
+              </button>
+            </div>
+          )}
         </div>
       ))}
     </div>

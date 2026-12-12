@@ -152,6 +152,161 @@ export function readDeckComments(pres: PresentationData): Promise<Map<string, De
   return p
 }
 
+/** Forget what was read of a deck's comments (after adding one, or undoing that). */
+export function forgetComments(pres: PresentationData) {
+  deckCache.delete(pres)
+  authorCache.delete(pres)
+}
+
+// ── adding a comment ─────────────────────────────────────────────────────
+
+const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const REL_COMMENTS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'
+const REL_AUTHORS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/commentAuthors'
+const CT_COMMENTS = 'application/vnd.openxmlformats-officedocument.presentationml.comments+xml'
+const CT_AUTHORS = 'application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml'
+const DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+const ser = (doc: Document) => DECL + new XMLSerializer().serializeToString(doc.documentElement)
+const relsPathOf = (part: string) => {
+  const i = part.lastIndexOf('/')
+  return `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`
+}
+
+/**
+ * Add a comment to a slide, at a spot (slide px), by `author` — in PowerPoint's classic comment format
+ * (`ppt/comments/commentN.xml`, authors in `ppt/commentAuthors.xml`), which PowerPoint, Keynote and
+ * Google Slides all read. The author is reused by name (else added), the slide's comments part
+ * extended (else created, with its relationship and content type). Returns the undo, which puts every
+ * part it touched back exactly.
+ */
+export async function addComment(pres: PresentationData, slide: SlideData, c: { text: string; author: string; x: number; y: number }): Promise<() => void> {
+  const pkg = pres.sourcePackage
+  if (!pkg) throw new Error('deck was opened without its package')
+  const restore: (() => void)[] = []
+  const setText = async (path: string, next: string) => {
+    const prev = await pkg.readText(path)
+    pkg.setEntry(path, next)
+    restore.push(() => (prev === undefined ? pkg.deleteEntry(path) : pkg.setEntry(path, prev)))
+  }
+  const addContentType = async (part: string, type: string) => {
+    const ct = (await pkg.readText('[Content_Types].xml')) ?? ''
+    if (!ct.includes(`PartName="/${part}"`)) await setText('[Content_Types].xml', ct.replace('</Types>', `<Override PartName="/${part}" ContentType="${type}"/></Types>`))
+  }
+  /** Add a relationship to a part's .rels (made if missing); its id. */
+  const addRel = async (from: string, type: string, target: string, taken: Set<string> = new Set()) => {
+    const path = relsPathOf(from)
+    const doc = parse((await pkg.readText(path)) ?? `${DECL}<Relationships xmlns="${RELS_NS}"/>`)
+    const ids = new Set([...doc.getElementsByTagName('Relationship')].map((r) => r.getAttribute('Id')))
+    let k = 1
+    while (ids.has(`rId${k}`) || taken.has(`rId${k}`)) k++
+    const el = doc.createElementNS(RELS_NS, 'Relationship')
+    el.setAttribute('Id', `rId${k}`)
+    el.setAttribute('Type', type)
+    el.setAttribute('Target', target)
+    doc.documentElement.appendChild(el)
+    await setText(path, ser(doc))
+    return `rId${k}`
+  }
+
+  try {
+    // 1. The author (by name), and the comment's number: one past their last.
+    const AUTHORS = 'ppt/commentAuthors.xml'
+    if (!pkg.has(AUTHORS)) {
+      await setText(AUTHORS, `${DECL}<p:cmAuthorLst xmlns:p="${P_NS}"/>`)
+      await addRel('ppt/presentation.xml', REL_AUTHORS, 'commentAuthors.xml')
+      await addContentType(AUTHORS, CT_AUTHORS)
+    }
+    const adoc = parse((await pkg.readText(AUTHORS))!)
+    const list = [...adoc.getElementsByTagNameNS('*', 'cmAuthor')]
+    let author = list.find((a) => a.getAttribute('name') === c.author)
+    if (!author) {
+      const id = Math.max(-1, ...list.map((a) => Number(a.getAttribute('id')) || 0)) + 1
+      author = adoc.createElementNS(P_NS, 'p:cmAuthor')
+      author.setAttribute('id', String(id))
+      author.setAttribute('name', c.author)
+      author.setAttribute('initials', initialsOf(c.author))
+      author.setAttribute('lastIdx', '0')
+      author.setAttribute('clrIdx', String(id % 8))
+      adoc.documentElement.appendChild(author)
+    }
+    const idx = (Number(author.getAttribute('lastIdx')) || 0) + 1
+    author.setAttribute('lastIdx', String(idx))
+    await setText(AUTHORS, ser(adoc))
+
+    // 2. The slide's comments part (classic), made if it has none.
+    const dir = slide.id.slice(0, slide.id.lastIndexOf('/'))
+    const rel = [...slide.rels.values()].find((r) => r.type === REL_COMMENTS)
+    let part = rel ? resolvePath(dir, rel.target) : ''
+    if (!part || !pkg.has(part)) {
+      let n = 1
+      while (pkg.has(`ppt/comments/comment${n}.xml`)) n++
+      part = `ppt/comments/comment${n}.xml`
+      await setText(part, `${DECL}<p:cmLst xmlns:p="${P_NS}"/>`)
+      await addContentType(part, CT_COMMENTS)
+      const target = `../comments/comment${n}.xml`
+      const id = await addRel(slide.id, REL_COMMENTS, target, new Set(slide.rels.keys()))
+      slide.rels.set(id, { type: REL_COMMENTS, target })
+      restore.push(() => slide.rels.delete(id))
+    }
+    const cdoc = parse((await pkg.readText(part))!)
+    const cm = cdoc.createElementNS(P_NS, 'p:cm')
+    cm.setAttribute('authorId', author.getAttribute('id')!)
+    cm.setAttribute('dt', new Date().toISOString().replace(/Z$/, ''))
+    cm.setAttribute('idx', String(idx))
+    const pos = cdoc.createElementNS(P_NS, 'p:pos')
+    // In 1/8 pt.
+    pos.setAttribute('x', String(Math.round(c.x * 6)))
+    pos.setAttribute('y', String(Math.round(c.y * 6)))
+    const text = cdoc.createElementNS(P_NS, 'p:text')
+    text.textContent = c.text
+    cm.append(pos, text)
+    cdoc.documentElement.appendChild(cm)
+    await setText(part, ser(cdoc))
+  } catch (e) {
+    for (const r of restore.reverse()) r()
+    throw e
+  } finally {
+    forgetComments(pres)
+  }
+  return () => {
+    for (const r of [...restore].reverse()) r()
+    forgetComments(pres)
+  }
+}
+
+/**
+ * Delete a comment (with its replies) from a slide — classic or modern, by the id it was read with.
+ * Its comments part stays (an empty list is valid; a modern one is also referred to from the slide).
+ * Returns the undo, which puts the part back exactly.
+ */
+export async function deleteComment(pres: PresentationData, slide: SlideData, id: string): Promise<() => void> {
+  const pkg = pres.sourcePackage
+  if (!pkg) throw new Error('deck was opened without its package')
+  const dir = slide.id.slice(0, slide.id.lastIndexOf('/'))
+  const parts = [...slide.rels.values()].filter((r) => /\/comments$/.test(r.type)).map((r) => resolvePath(dir, r.target))
+  const legacy = /^legacy:([^:]*):(.*)$/.exec(id)
+  for (const part of parts) {
+    const prev = pkg.has(part) ? await pkg.readText(part) : undefined
+    if (!prev) continue
+    const doc = parse(prev)
+    const cm = [...doc.getElementsByTagNameNS('*', 'cm')].find((e) => {
+      if (e.parentElement?.localName !== 'cmLst') return false
+      if (legacy) return !kid(e, 'txBody') && e.getAttribute('authorId') === legacy[1] && e.getAttribute('idx') === legacy[2]
+      return !!kid(e, 'txBody') && e.getAttribute('id') === id
+    })
+    if (!cm) continue
+    cm.remove()
+    pkg.setEntry(part, ser(doc))
+    forgetComments(pres)
+    return () => {
+      pkg.setEntry(part, prev)
+      forgetComments(pres)
+    }
+  }
+  throw new Error('that comment is no longer in the deck')
+}
+
 /** "Nov 24, 16:33" (with the year when it isn't this year). */
 export function commentTime(iso?: string): string {
   if (!iso) return ''

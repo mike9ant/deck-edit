@@ -10,7 +10,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TextLayer, type PDFDocumentProxy } from 'pdfjs-dist'
 import { degrees } from 'pdf-lib'
-import { BotMessageSquare, Copy, CopyPlus, ExternalLink, Eye, EyeOff, Loader2, Redo2, Trash2, Undo2 } from 'lucide-react'
+import { BotMessageSquare, Copy, CopyPlus, ExternalLink, Loader2, Redo2, Trash2, Undo2 } from 'lucide-react'
 import clsx from 'clsx'
 import { usePdfs, pdfKey, type PdfSession } from './pdfStore'
 import { Splitter } from '../components/Splitter'
@@ -227,8 +227,7 @@ export function PdfView({ pid, path }: { pid: string; path: string }) {
         {editOff && <><div className="mx-1 h-5 w-px bg-hair" /><EditDisabledChip /></>}
         <div className="ml-2 text-xs text-ink-3">Page {session.pageIndex + 1} / {session.doc!.numPages}{editOff ? '' : ' · drop an image on the page to place it'}</div>
         <div className="ml-auto flex items-center gap-2 text-xs text-ink-3">
-          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} />
-          <button className="icon-btn" onClick={() => setShowResolved(!showResolved)} title={showResolved ? 'Hide resolved notes' : 'Show resolved notes'}>{showResolved ? <Eye size={15} /> : <EyeOff size={15} />}</button>
+          <NoteToolButton active={noteMode} onToggle={() => setNoteMode(!noteMode)} showResolved={showResolved} onShowResolved={setShowResolved} />
           <div className="h-5 w-px bg-hair" />
           {session.saving ? 'Saving…' : changed ? 'Saved' : null}
           <button className="tool-btn" onClick={() => void api.openExternal(pid, path)}><ExternalLink size={14} /> Open</button>
