@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "deck-edit"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "deck-edit-desktop"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "deck-edit",
