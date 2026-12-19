@@ -6,8 +6,9 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { Lock, ShieldAlert } from 'lucide-react'
-import { useEditGuard, useEditMode } from '../store/editGuard'
+import { Cloud, Lock, ShieldAlert } from 'lucide-react'
+import { isDriveCopy, useEditGuard, useEditMode } from '../store/editGuard'
+import { useApp } from '../store/appStore'
 
 export function EditNotice() {
   const open = useEditGuard((s) => s.prompt)
@@ -63,6 +64,18 @@ export function EditNotice() {
 /** In place of a viewer's editing tools while editing is off: click to turn it back on. */
 export function EditDisabledChip() {
   const openPrompt = useEditGuard((s) => s.openPrompt)
+  const driveCopy = useApp((s) => isDriveCopy(s.activePath))
+  if (driveCopy) {
+    return (
+      <span
+        className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-sky-50 px-2 text-xs font-medium text-sky-900 ring-1 ring-sky-200"
+        title="Google Drive's version of the file, downloaded to look at or compare — read-only"
+        data-drive-copy=""
+      >
+        <Cloud size={12} /> Drive version · read-only
+      </span>
+    )
+  }
   return (
     <button
       className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-amber-50 px-2 text-xs font-medium text-amber-900 ring-1 ring-amber-200 hover:bg-amber-100"

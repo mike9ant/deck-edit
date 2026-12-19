@@ -45,6 +45,12 @@ pub struct AppState {
     /// screenshot (or deck comparison) request id → resolver for the PNG data URL (or the
     /// comparison's text) the frontend posts back.
     pub screenshots: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
+    /// Signed in to Google (for Google Drive): the OAuth client and the account's tokens.
+    pub google: Arc<crate::google_auth::GoogleAuth>,
+    /// Project files linked to Google Drive files.
+    pub drive_links: Arc<crate::drive_links::DriveLinks>,
+    /// Drive versions already downloaded (drive_cache.rs).
+    pub drive_cache: Arc<crate::drive_cache::DriveCache>,
 }
 
 impl AppState {

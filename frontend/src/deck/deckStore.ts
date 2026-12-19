@@ -80,7 +80,6 @@ export interface DeckSession {
   sldIds: Map<string, string>
   /** Stable ids of slides changed by the last external (agent/PowerPoint) save. */
   externallyChanged: string[]
-  externalAt: number
   /** Reloading after a save from outside (the agent): shown over the deck when it takes a moment. */
   reloading: boolean
   lastSlideXml: Map<string, string>
@@ -101,6 +100,8 @@ interface DeckStore {
   sessions: Record<string, DeckSession>
   open(pid: string, path: string): Promise<void>
   reload(key: string, external: boolean): Promise<void>
+  /** Seen, or sent to Drive: the slides changed on disk are no longer marked. */
+  clearChangeMarks(key: string): void
   close(key: string): void
   apply(key: string, op: EditOperation, description: string, coalesceKey?: string): Promise<string[] | undefined>
   /**
@@ -433,7 +434,6 @@ export const useDecks = create<DeckStore>((set, get) => {
           // The deck is the file now — unless held edits were replayed onto it.
           savedTop: external && entries.length ? undefined : ((external ? entries : s1.undo).at(-1) ?? null),
           externallyChanged: external ? changed : s1.externallyChanged,
-          externalAt: external ? Date.now() : s1.externalAt,
         }
         set({ sessions: { ...get().sessions, [key]: next } })
         publishMap(next)
@@ -456,7 +456,7 @@ export const useDecks = create<DeckStore>((set, get) => {
       const s: DeckSession = {
         key, pid, path, pres: null, etag: '', loading: true, error: null, version: 0, slideVersions: {},
         slideIndex: 0, selection: [], undo: [], redo: [], turnBaseline: 0, dirty: false, saving: false,
-        sldIds: new Map(), externallyChanged: [], externalAt: 0, lastSlideXml: new Map(), reloading: false,
+        sldIds: new Map(), externallyChanged: [], lastSlideXml: new Map(), reloading: false,
         heldFrom: null, agentChangedWhileHeld: [], savedAt: 0, savedTop: null,
       }
       set({ sessions: { ...get().sessions, [key]: s } })
@@ -476,6 +476,10 @@ export const useDecks = create<DeckStore>((set, get) => {
       queuedReloads.set(key, { external, done })
       reloadChains.set(key, done.catch(() => {}))
       return done
+    },
+
+    clearChangeMarks(key) {
+      if (get().sessions[key]?.externallyChanged.length) patch(key, { externallyChanged: [] })
     },
 
     close(key) {
@@ -667,7 +671,10 @@ export function handleDeckFileEvent(pid: string, path: string, etag: string | nu
   const s = useDecks.getState().sessions[key]
   if (!s || etag === null) return
   if (writer === CLIENT_ID || etag === s.etag) return
-  void useDecks.getState().reload(key, true)
+  const done = useDecks.getState().reload(key, true)
+  // The deck just sent to Drive, back as Google converted it (backend drive_links.rs `take_in`):
+  // every slide's XML is different, but nobody changed them.
+  if (writer === 'drive-push') void done.then(() => useDecks.getState().clearChangeMarks(key))
 }
 
 /**

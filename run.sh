@@ -28,6 +28,12 @@ PORT="${DECKEDIT_PORT:-3101}"
 CARGO="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
 BIN="$ROOT/target/release/deck-edit"
 
+# Deck Edit's own Google sign-in (its Google Cloud registration, for Google Drive), built into what
+# this script builds: a git-ignored google-deckedit-client.env next to it, with
+# DECKEDIT_GOOGLE_CLIENT_ID=… and the rest (the guide: frontend/src/help/googleDriveSetup.md, also in
+# the app). An organization's own sign-in is never built in — it's a setup file each user adds.
+if [ -f "$ROOT/google-deckedit-client.env" ]; then set -a; . "$ROOT/google-deckedit-client.env"; set +a; fi
+
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 say() { echo -e "${GREEN}==>${NC} $*"; }
 warn() { echo -e "${YELLOW}!!${NC} $*"; }

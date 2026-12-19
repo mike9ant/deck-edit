@@ -11,7 +11,8 @@
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getTyping, useTyping } from './liveTyping'
-import { ArrowRight, ArrowLeftRight, Check, GitCompareArrows, History, ListChecks, Loader2, X } from 'lucide-react'
+import { ArrowRight, ArrowLeftRight, Check, Cloud, GitCompareArrows, History, ListChecks, Loader2, X } from 'lucide-react'
+import { isDriveCopy } from '../store/editGuard'
 import clsx from 'clsx'
 import { MiddleEllipsis } from '../components/MiddleEllipsis'
 import type { PresentationData } from '@diceui/pptx-core'
@@ -105,7 +106,7 @@ const when = (ms?: number) => {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }), hour: '2-digit', minute: '2-digit' })
 }
 
-function SideChip({ label, info, tone, backup }: { label: string; info: SideInfo | null; tone: 'before' | 'after'; backup?: boolean }) {
+function SideChip({ label, info, tone, backup, drive }: { label: string; info: SideInfo | null; tone: 'before' | 'after'; backup?: boolean; drive?: boolean }) {
   const extra = info ? [info.detail, when(info.mtime), info.by && `by ${info.by}`].filter(Boolean).join(' · ') : ''
   // Two lines: which file, then when and by whom — the name gets the whole width.
   return (
@@ -114,12 +115,14 @@ function SideChip({ label, info, tone, backup }: { label: string; info: SideInfo
         'flex min-w-0 flex-1 flex-col rounded border border-hair border-l-[3px] bg-white px-1.5 py-px leading-[15px]',
         tone === 'before' ? 'border-l-red-400' : 'border-l-emerald-500',
       )}
-      title={info ? `${label}: ${info.name}${backup ? ' — the backup taken before an agent turn, not a file in the folder' : ''}${extra ? `\n${extra}` : ''}` : label}
+      title={info ? `${label}: ${info.name}${backup ? ' — the backup taken before an agent turn, not a file in the folder' : ''}${drive ? ' — a version from Google Drive (read-only)' : ''}${extra ? `\n${extra}` : ''}` : label}
     >
       <span className="flex min-w-0 items-baseline gap-1">
         <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-ink-3">{label}</span>
         {/* The deck as it was before an agent turn (its backup), not a file in the folder. */}
         {backup && <span className="flex shrink-0 items-center gap-0.5 self-center rounded bg-violet-100 px-1 text-[9px] font-semibold uppercase leading-[13px] tracking-wide text-violet-800"><History size={9} /> Backup</span>}
+        {/* A version from Google Drive (GoogleDrive/.drive/…), not your copy. */}
+        {drive && <span data-side-drive="" className="flex shrink-0 items-center gap-0.5 self-center rounded bg-sky-100 px-1 text-[9px] font-semibold uppercase leading-[13px] tracking-wide text-sky-800"><Cloud size={9} /> Drive</span>}
         <MiddleEllipsis name={info?.name ?? '…'} className="font-medium text-ink" />
       </span>
       <span className="truncate text-[10px] leading-[13px] text-ink-3">{extra || '\u00a0'}</span>
@@ -155,9 +158,9 @@ export function CompareBar({ compare, session }: { compare: Compare; session: De
           only when it has a line of its own. The totals and controls wrap under the files once the
           names would get less than ~565px (the bar < ~975px wide), so the names keep more room. */}
       <div className="flex min-w-[min(100%,340px)] items-center gap-1.5" style={{ flex: '999 1 565px' }}>
-        <SideChip label="From" info={compare.baseInfo ?? (compare.base ? { name: compare.base.path.split('/').pop() ?? '' } : null)} tone="before" backup={compare.base.kind === 'snapshot'} />
+        <SideChip label="From" info={compare.baseInfo ?? (compare.base ? { name: compare.base.path.split('/').pop() ?? '' } : null)} tone="before" backup={compare.base.kind === 'snapshot'} drive={compare.base.kind === 'file' && isDriveCopy(compare.base.path)} />
         <ArrowRight size={14} className="shrink-0 text-ink-3" />
-        <SideChip label="To" info={now} tone="after" />
+        <SideChip label="To" info={now} tone="after" drive={isDriveCopy(compare.path)} />
         {compare.base.kind === 'file' && (
           <button
             className="icon-btn h-6 w-6 shrink-0"

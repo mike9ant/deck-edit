@@ -20,10 +20,16 @@ mod conversation_split;
 mod conversations;
 /// Dragging files out to other apps (the desktop shell sets the native drag).
 pub mod drag_out;
+mod drive_api;
+mod drive_cache;
+mod drive_links;
+mod drive_progress;
+mod drive_upload;
 mod error;
 mod events;
 mod file_ops;
 mod files;
+mod google_auth;
 mod local_only;
 pub mod login_path;
 mod mcp;
@@ -154,10 +160,15 @@ pub async fn run_server(listener: std::net::TcpListener, config: ServerConfig, r
         views: Arc::new(Mutex::new(HashMap::new())),
         deck_maps: Arc::new(Mutex::new(HashMap::new())),
         screenshots: Arc::new(Mutex::new(HashMap::new())),
+        google: Arc::new(google_auth::GoogleAuth::new(&data_dir)),
+        drive_links: Arc::new(drive_links::DriveLinks::new(&data_dir)),
+        drive_cache: Arc::new(drive_cache::DriveCache::new(&data_dir)),
     };
 
     // Turns cut short by the app quitting: work out what they changed (they can be resumed with a new message).
     tokio::spawn(chat::settle_interrupted(state.clone()));
+    // Linked Google Drive files: is there a newer version in Drive?
+    tokio::spawn(drive_links::poll_loop(state.clone()));
 
     let api = Router::new()
         .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
@@ -172,7 +183,10 @@ pub async fn run_server(listener: std::net::TcpListener, config: ServerConfig, r
         .merge(settings::routes())
         .merge(conversations::routes())
         .merge(clipboard::routes())
-        .merge(drag_out::routes());
+        .merge(drag_out::routes())
+        .merge(google_auth::routes())
+        .merge(drive_links::routes())
+        .merge(drive_upload::routes());
 
     let static_files = ServeDir::new(&frontend_dist).not_found_service(ServeFile::new(frontend_dist.join("index.html")));
 

@@ -51,6 +51,9 @@ struct MkdirBody {
 async fn mkdir(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b): Json<MkdirBody>) -> Result<Json<Value>> {
     let root = state.projects.folder(&id)?;
     let wanted = project_path(&root, &b.path)?;
+    if let Some(why) = crate::drive_links::drive_dir_refusal(None, &b.path) {
+        return Err(AppError::Conflict(why));
+    }
     if !wanted.parent().is_some_and(|p| p.is_dir()) {
         return Err(AppError::BadRequest("the parent folder doesn't exist".into()));
     }
@@ -90,11 +93,15 @@ async fn rename(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(
         return Ok(Json(json!({ "path": rel_of(&root, &to) })));
     }
     check_move(&from, &to).map_err(|why| AppError::Conflict(format!("Can't move {}: {why}", b.from)))?;
+    if let Some(why) = crate::drive_links::drive_dir_refusal(Some(&rel_of(&root, &from)), &rel_of(&root, &to)) {
+        return Err(AppError::Conflict(why));
+    }
     std::fs::rename(&from, &to)?;
     let (from_rel, to_rel) = (rel_of(&root, &from), rel_of(&root, &to));
     if state.notes.rename_deck_paths(&id, &from_rel, &to_rel)? {
         crate::notes::notify_changed(&state, &id);
     }
+    crate::drive_links::paths_moved(&state, &id, &from_rel, &to_rel);
     Ok(Json(json!({ "path": to_rel })))
 }
 

@@ -27,7 +27,14 @@ interface EditGuardState {
   choose(mode: 'on' | 'off'): Promise<void>
 }
 
+/**
+ * A file's Google Drive version, downloaded to look at or compare (`GoogleDrive/.drive/…`, backend
+ * drive_links.rs): read-only in the app — it's replaced whenever Drive's version is fetched again.
+ */
+export const isDriveCopy = (path: string | null | undefined): boolean => !!path && /(^|\/)\.drive\//.test(path)
+
 const currentMode = (s: ReturnType<typeof useApp.getState>): EditMode => {
+  if (isDriveCopy(s.activePath)) return 'off'
   const p = s.projects.find((x) => x.id === s.projectId)
   return p?.editing ?? 'ask'
 }
@@ -63,6 +70,13 @@ let offToastAt = 0
  * says no (the user repeats the edit after OK). Off: says how to turn it on.
  */
 export function requestEdit(): boolean {
+  if (isDriveCopy(useApp.getState().activePath)) {
+    if (Date.now() - offToastAt > 4000) {
+      offToastAt = Date.now()
+      useApp.getState().toast('This is the Google Drive version — read-only here. Edit your own copy in GoogleDrive/ (its Drive badge gets or compares Drive’s version).')
+    }
+    return false
+  }
   const mode = editMode()
   if (mode === 'on') return true
   if (mode === 'ask') {

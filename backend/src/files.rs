@@ -263,6 +263,9 @@ async fn upload(
     if wanted.file_name().is_none() || q.path.trim().is_empty() {
         return Err(AppError::BadRequest("missing file name".into()));
     }
+    if let Some(why) = crate::drive_links::drive_dir_refusal(None, &q.path) {
+        return Err(AppError::Conflict(why));
+    }
     let path = unique_path(&wanted);
     let p2 = path.clone();
     tokio::task::spawn_blocking(move || write_atomic(&p2, &body))

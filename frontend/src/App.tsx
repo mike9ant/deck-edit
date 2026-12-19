@@ -92,6 +92,10 @@ export default function App() {
           case 'review':
             void handleReviewRequest(ev)
             break
+          case 'drive':
+          case 'driveProgress':
+          case 'googleAuth':
+            break // store/driveStore.ts follows these itself
           case 'hello':
           case 'resync':
             if (pid) {

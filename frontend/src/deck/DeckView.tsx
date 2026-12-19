@@ -99,7 +99,6 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
   const [noteMode, setNoteMode] = useState(false)
   const [showResolved, setShowResolved] = useState(false)
   useEscapeEndsNoteMode(noteMode, setNoteMode)
-  const [dismissedAt, setDismissedAt] = useState(0)
   const actions = useRef<SlideActions>({ addTextBox() {}, align() {}, arrange() {}, setFont() {}, setSize() {}, stepSize() {}, setColor() {}, holdSelection() {}, releaseSelection() {} })
   const [fmt, setFmt] = useState<FormatState | null>(null)
   const editOff = useEditMode() === 'off'
@@ -290,7 +289,6 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
     .map((sid) => pres.slides.findIndex((s) => session.sldIds.get(s.id) === sid) + 1)
     .filter((n) => n > 0)
     .sort((a, b) => a - b)
-  const showChanged = session.externalAt > dismissedAt && Date.now() - session.externalAt < 10 * 60_000
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const mod = e.metaKey || e.ctrlKey
@@ -376,13 +374,13 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
             : 'The agent is working — its changes appear here as it saves. You can keep editing: your edits are re-applied on top of its changes.'}
         </div>
       )}
-      {!busy && showChanged && changedNums.length > 0 && (
-        <div className="flex items-center gap-2 border-b border-violet-200 bg-violet-50 px-3 py-1.5 text-xs text-violet-900">
+      {!busy && changedNums.length > 0 && (
+        <div data-changed-bar="" className="flex items-center gap-2 border-b border-violet-200 bg-violet-50 px-3 py-1.5 text-xs text-violet-900">
           <Sparkles size={13} /> Updated on disk — changed slide{changedNums.length > 1 ? 's' : ''}:
           {changedNums.slice(0, 20).map((n) => (
             <button key={n} className="rounded bg-white px-1.5 font-medium ring-1 ring-violet-200 hover:bg-violet-100" onClick={() => setSlide(key, n - 1)}>{n}</button>
           ))}
-          <button className="ml-auto text-violet-700 hover:text-violet-900" onClick={() => setDismissedAt(Date.now())}><X size={14} /></button>
+          <button className="ml-auto text-violet-700 hover:text-violet-900" title="Seen — clear the marks" onClick={() => useDecks.getState().clearChangeMarks(key)}><X size={14} /></button>
         </div>
       )}
       <div ref={rowRef} className="flex min-h-0 flex-1 overflow-hidden">

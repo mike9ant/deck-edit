@@ -25,9 +25,19 @@ walkdir = "2"
 mime_guess = "2"
 base64 = "0.22"
 trash = "5.3.0"
+# Google Drive (google_auth.rs, drive_api.rs, drive_links.rs): HTTPS calls, PKCE, Drive's file checksums.
+# (TLS is per system, below.)
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+sha2 = "0.10"
+md-5 = "0.10"
 
-# Windows: processes an agent started (proc_tree.rs).
+# HTTPS: Windows' own TLS there (no C toolchain needed to build or cross-check); rustls elsewhere.
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+# Windows: its TLS for reqwest; processes an agent started (proc_tree.rs).
 [target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]

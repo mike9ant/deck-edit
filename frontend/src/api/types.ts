@@ -169,6 +169,76 @@ export type ServerEvent =
   | { type: 'review'; requestId: string; projectId: string; deck: string; action: string; decision: string; keys: string[]; slides: number[]; kinds: string[] }
   /** The agent's compare_decks: open the comparison and post its summary back. */
   | { type: 'compare'; requestId: string; projectId: string; deck: string; base: { kind: 'file'; path: string } | { kind: 'snapshot'; snapshotId: string; path: string; label: string } }
+  /** A project's Google Drive links changed (checked, synced; `added`: files just picked). */
+  | { type: 'drive'; projectId: string; added?: string[]; uploaded?: boolean }
+  /** How far a Drive transfer is (`value` 0 – 1 of the whole action); `done`: it ended. `path`: the linked file, or `GoogleDrive` for files being added / uploaded. */
+  | { type: 'driveProgress'; projectId: string; path: string; label?: string; value?: number; waiting?: boolean; done?: boolean }
+  /** Signed in / out of Google, or the Drive setup changed. */
+  | { type: 'googleAuth' }
+
+/** Google sign-in and the OAuth client in use (backend google_auth.rs). */
+export interface GoogleStatus {
+  configured: boolean
+  missing: ('clientId' | 'clientSecret' | 'apiKey' | 'appId')[]
+  clientId: string
+  apiKey: string
+  appId: string
+  secretSet: boolean
+  access: 'file' | 'full'
+  /** The organization's Google domain: sign-in goes straight to its single sign-on page. */
+  domain: string
+  /** The Google client comes with this build: users only sign in (no setup shown). */
+  builtIn: boolean
+  /** Where the Google client comes from: typed in the app, the organization's setup file, the build. */
+  source: 'setup' | 'file' | 'build' | ''
+  signedIn: boolean
+  email: string | null
+  name: string | null
+}
+
+/** Drive's side of a linked file. */
+export interface DriveRemote {
+  name: string
+  modifiedTime: string | null
+  modifiedBy: string | null
+  canEdit: boolean
+  webViewLink: string | null
+  gone: boolean
+}
+
+export type DriveStatus = 'synced' | 'remote' | 'local' | 'both' | 'missing' | 'gone'
+
+/** A project file linked to a Google Drive file (backend drive_links.rs). */
+export interface DriveLinkView {
+  path: string
+  fileId: string
+  /** A native Google Slides deck (read as an exported .pptx; can't be sent back yet). */
+  native: boolean
+  status: DriveStatus
+  canSend: boolean
+  /** A native deck whose content may be replaced from the .pptx (Google re-imports it). */
+  canReplace: boolean
+  remote: DriveRemote
+  synced: { modifiedTime: string | null; modifiedBy: string | null }
+  syncedAt: string
+  checkedAt: string | null
+  error: string | null
+  /** Drive's current version, already downloaded (read-only). */
+  copyPath: string | null
+}
+
+export interface DriveRevision {
+  id: string
+  modifiedTime: string | null
+  by: string | null
+  size: number | null
+  keepForever: boolean
+  /** It can be opened: not so for most older versions of a Google Slides deck (Google doesn't give them out). */
+  available: boolean
+  current: boolean
+  /** The version last synced with the local file. */
+  synced: boolean
+}
 
 export type ApprovalMode = 'manual' | 'acceptEdits' | 'plan' | 'auto'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'

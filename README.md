@@ -268,6 +268,11 @@ relationship dangles; the output (`/tmp/deckedit-roundtrip.pptx`) can be opened 
   CLI headless (`claude -p --output-format stream-json`, resumed per chat), a PreToolUse
   permission relay, per-turn backups (`backups.rs`, APFS copy-on-write), and a small MCP
   server (`mcp.rs`) exposing notes / current view / slide screenshots to the agent.
+  Google Drive (`google_auth.rs`, `drive_api.rs`, `drive_links.rs`): sign-in in the system
+  browser, Google's file picker, picked files kept in the project's `GoogleDrive/` folder and
+  linked to their Drive files (get / send / review Drive's changes, Drive's version history) —
+  setup guide in the app (Files → cloud button → Connect Google Drive → "How to set up…"; its
+  text is `frontend/src/help/googleDriveSetup.md`).
 - `desktop/` — the macOS app (Tauri): runs the backend in-process (`deck_edit::run_server`)
   and shows it in a window, with a splash while it starts. `icons/make_icon.py` draws the icon.
 - `frontend/` — React + TypeScript + Vite + Tailwind. `deck/` (PPTX editing on top of

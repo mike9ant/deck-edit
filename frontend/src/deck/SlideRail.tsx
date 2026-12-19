@@ -456,7 +456,7 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
                       {found.notes > 0 && <span className="flex items-center gap-px font-semibold">{found.slide > 0 && <span className="mx-px opacity-50">+</span>}<StickyNote size={9} />{found.notes}</span>}
                     </div>
                   )}
-                  {changed && <div className="absolute left-1 top-1 h-2.5 w-2.5 rounded-full bg-violet-500 ring-2 ring-white" title="Changed by the agent" />}
+                  {changed && <div data-changed-dot="" className="absolute left-1 top-1 h-2.5 w-2.5 rounded-full bg-violet-500 ring-2 ring-white" title="Changed on disk — by the agent, another app, or Get Drive’s version. Cleared with the ✕ in the bar above, or when you send the deck to Drive." />}
                   <div className="absolute bottom-1 right-1 flex items-center gap-1">
                     {/* Build steps (animations): how many clicks the slide takes. */}
                     <BuildTag deckKey={key} pres={pres} slide={slide} version={session.slideVersions[slide.id] ?? 0} />

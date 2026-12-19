@@ -5,6 +5,7 @@ import App from './App'
 import { installShortcutLabels } from './shortcutLabels'
 import { loadDragOut } from './components/dragOut'
 import { startNavHistory } from './store/navHistory'
+import { startDrive } from './store/driveStore'
 
 // Windows / Linux: tooltips say Ctrl+… where the app writes ⌘….
 installShortcutLabels()
@@ -14,6 +15,9 @@ void loadDragOut()
 
 // Back / forward through the files and slides you've been on.
 startNavHistory()
+
+// Google Drive: the sign-in and the project's Drive-linked files (store/driveStore.ts).
+startDrive()
 
 // Saved UI state from before the rename to Deck Edit (pdfedit-… / pptxedit-… keys: open project,
 // tabs, panel sizes, drafts…) carries over once.

@@ -8,6 +8,11 @@
 .env
 .env.*
 !.env.example
+# Google sign-in: Deck Edit's own registration, built into builds by run.sh; an organization's
+# setup file; credentials downloaded from Google Cloud (frontend/src/help/googleDriveSetup.md)
+google-deckedit-client.env
+google-client.env
+client_secret_*.json
 
 # Node / frontend
 node_modules/

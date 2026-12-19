@@ -10,12 +10,14 @@
  *   folders only when empty) from the header or the keyboard;
  * - files dragged in from Finder are copied in — onto a folder row to land in
  *   that folder — never overwriting (a taken name gets " (2)");
- * - long names are shortened in the middle, keeping their end and extension.
+ * - long names are shortened in the middle, keeping their end and extension;
+ * - files from Google Drive (in GoogleDrive/) carry a Drive badge, and a "☁ Drive version" row
+ *   while Drive has a newer version (DriveLinkBadge.tsx); the cloud button adds them.
  */
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ChevronRight, Clock, File, FileImage, FileSpreadsheet, FileText, Folder, FolderPlus, Loader2, PanelLeftClose, Presentation, RefreshCw, FileType2, Trash2, Upload, GitCompareArrows,
+  ChevronRight, Clock, Cloud, CloudUpload, File, FileImage, FileSpreadsheet, FileText, Folder, FolderPlus, Loader2, PanelLeftClose, Presentation, RefreshCw, FileType2, Trash2, Upload, GitCompareArrows,
 } from 'lucide-react'
 import clsx from 'clsx'
 import type { TreeNode } from '../api/types'
@@ -29,6 +31,11 @@ import { openMdCompare } from '../viewers/mdCompareStore'
 import { ageLabel, changedTitle } from './fileAge'
 import { activeDragOut, startDragOut, useDragOut } from './dragOut'
 import { api } from '../api/client'
+import { DriveCloudRow, DriveLinkBadge } from './DriveLinkBadge'
+import { DRIVE_DIR, DRIVE_DIR_ONLY, inDriveDir, useDrive, useDriveLink } from '../store/driveStore'
+import { DriveUploadDialog } from './DriveUploadDialog'
+import { askConfirm } from './confirmDialog'
+import { DriveHeaderMenu } from './DriveHeaderMenu'
 
 const MOVE_TYPE = 'application/x-deckedit-paths'
 const TIMES_KEY = 'deckedit-tree-times'
@@ -89,6 +96,8 @@ interface TreeCtxValue {
   editing: string | null
   open: Set<string>
   dropDir: string | null
+  /** A drop at `dropDir` isn't allowed (into GoogleDrive/): its highlight is red. */
+  dropRefused: boolean
   justAdded: Set<string>
   activePath: string | null
   /** The time "changed … ago" is counted from (refreshed every half minute); null when hidden. */
@@ -296,6 +305,7 @@ export function FileTree() {
     if (!projectId) return
     const one = selected.length === 1 ? byPath.get(selected[0]) : undefined
     const dir = one ? (one.kind === 'dir' ? one.path : parentOf(one.path)) : ''
+    if (inDriveDir(dir)) return toast(DRIVE_DIR_ONLY, 'error')
     const path = await newFolder(projectId, dir)
     if (!path) return
     if (dir) setOpen((o) => new Set(o).add(dir))
@@ -361,7 +371,19 @@ export function FileTree() {
     const moving = own
     if (moving) {
       e.preventDefault()
-      const plan = planMove(JSON.parse(moving) as string[], dir)
+      const sources = JSON.parse(moving) as string[]
+      // GoogleDrive/ holds only files from Drive: files dropped on it are uploaded to Drive (asked
+      // where first), their linked copies landing there; its files are copied out, not moved.
+      if (inDriveDir(dir) && sources.some((p) => !inDriveDir(p))) {
+        if (sources.some((p) => !inDriveDir(p) && byPath.get(p)?.kind === 'dir')) return toast(`Folders can't be uploaded to Google Drive yet — drop the files.`, 'error')
+        const pid = projectId
+        useDrive.getState().setUploadAsk(
+          sources.filter((p) => !inDriveDir(p)).map((p) => ({ name: baseName(p), read: async () => new Blob([(await api.readFile(pid, p)).bytes]) })),
+        )
+        return
+      }
+      if (!inDriveDir(dir) && sources.some(inDriveDir)) return void copyOutOfDrive(sources, dir)
+      const plan = planMove(sources, dir)
       if (!plan.length) return
       void movePaths(projectId, plan).then((done) => {
         if (!done.length) return
@@ -378,6 +400,13 @@ export function FileTree() {
     void (async () => {
       const files = await collecting
       if (!files.length) return
+      // From Finder onto GoogleDrive/: uploaded to Drive (asked where first); folders aren't.
+      if (inDriveDir(dir)) {
+        const loose = files.filter((f) => !f.rel.includes('/'))
+        if (loose.length < files.length) toast(`Folders can't be uploaded to Google Drive yet — only the files dropped on their own are.`, 'error')
+        if (loose.length) useDrive.getState().setUploadAsk(loose.map((f) => ({ name: f.rel, read: async () => f.file })))
+        return
+      }
       setUploading({ done: 0, total: files.length })
       try {
         const written = await uploadDropped(projectId, dir, files, (done, total) => setUploading({ done, total }))
@@ -399,7 +428,49 @@ export function FileTree() {
     })()
   }
 
-  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, justAdded, activePath, now: showTimes ? now : null, nativeOut, onRowPointerDown, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
+  /**
+   * What dropping the rows being dragged (`internal`), or files from Finder, into `dir` does — the
+   * pointer, the label following it and the banner all say this: files dropped on GoogleDrive/ are
+   * uploaded to Drive (folders aren't), and its own files are copied out, not moved.
+   */
+  const dropActionAt = (dir: string, internal: boolean): 'move' | 'copy' | 'upload' | 'refused' => {
+    const src = dragging.current
+    if (!internal) return inDriveDir(dir) ? 'upload' : 'copy'
+    if (inDriveDir(dir) && src.some((p) => !inDriveDir(p))) return src.some((p) => !inDriveDir(p) && byPath.get(p)?.kind === 'dir') ? 'refused' : 'upload'
+    if (!inDriveDir(dir) && src.some(inDriveDir)) return 'copy'
+    return 'move'
+  }
+  const dragOverQuiet = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  /**
+   * Files from GoogleDrive/ dropped elsewhere: copies there (after asking), not moves — the files in
+   * GoogleDrive/ stay linked to Drive. Other files dragged along are moved as usual.
+   */
+  const copyOutOfDrive = async (sources: string[], dir: string) => {
+    if (!projectId) return
+    const fromDrive = sources.filter(inDriveDir)
+    if (fromDrive.some((p) => byPath.get(p)?.kind === 'dir')) return toast(`The ${DRIVE_DIR} folder can't be moved — its files are linked to Google Drive.`, 'error')
+    const where = dir || 'the project folder'
+    const what = fromDrive.length === 1 ? `“${baseName(fromDrive[0])}”` : `${fromDrive.length} files`
+    if (!(await askConfirm(`${what} from Google Drive stay${fromDrive.length === 1 ? 's' : ''} in ${DRIVE_DIR}/, linked to Drive. Make a copy in ${where} instead? (The copy isn’t linked to Drive.)`, 'Make a copy'))) return
+    const made: string[] = []
+    try {
+      for (const p of fromDrive) {
+        const { bytes } = await api.readFile(projectId, p)
+        made.push((await api.upload(projectId, joinPath(dir, baseName(p)), new Blob([bytes]))).path)
+      }
+    } catch (err) {
+      toast(`Couldn't copy: ${(err as Error).message}`, 'error')
+    }
+    const others = sources.filter((p) => !inDriveDir(p))
+    const moved = others.length ? await movePaths(projectId, planMove(others, dir)) : []
+    await refreshTree()
+    if (dir) setOpen((o) => new Set(o).add(dir))
+    setSelected([...made, ...moved.map(([, to]) => to)])
+    if (made.length) toast(`Copied ${made.length === 1 ? `“${baseName(made[0])}”` : `${made.length} files`} into ${where}.`)
+  }
+
+  const ctx: TreeCtxValue = { hover, selected, editing, open, dropDir, dropRefused: dropDir !== null && dropActionAt(dropDir, dropKind === 'move') === 'refused', justAdded, activePath, now: showTimes ? now : null, nativeOut, onRowPointerDown, onRowClick, onRowDoubleClick, toggle, onDragStart, finishRename: (n, name) => void finishRename(n, name) }
 
   return (
     <div
@@ -430,9 +501,20 @@ export function FileTree() {
             return
           }
         } else if (hover) setHover(null)
-        e.dataTransfer.dropEffect = internal ? 'move' : 'copy'
+        const dir = dropDirAt(e.target)
+        // The pointer says what a drop does here: move, copy (out of GoogleDrive/), or nothing (into it).
+        const act = dropActionAt(dir, internal)
+        e.dataTransfer.dropEffect = act === 'refused' ? 'none' : act === 'upload' ? 'copy' : act
         setDropKind(internal ? 'move' : 'copy')
-        setDropDir(dropDirAt(e.target))
+        setDropDir(dir)
+        // A refused drop fires no drop event (and a drag from Finder no dragend here): once the
+        // dragover stream stops, the highlight and the banner go. (A resting pointer still gets one
+        // every ~350 ms, up to ~550 — the wait is well past that.)
+        clearTimeout(dragOverQuiet.current)
+        dragOverQuiet.current = setTimeout(() => {
+          setDropDir(null)
+          setHover(null)
+        }, 1000)
       }}
       onDragLeave={(e) => {
         // Only when the drag really leaves the panel: moving between the rows' own elements fires
@@ -460,6 +542,7 @@ export function FileTree() {
               <Loader2 size={12} className="animate-spin" /> {uploading.done}/{uploading.total}
             </span>
           )}
+          <DriveHeaderMenu />
           <button className="icon-btn" title="New folder" disabled={!projectId} onClick={() => void createFolder()}><FolderPlus size={14} /></button>
           <button className="icon-btn" title="Delete… (⌫) — files go to the Trash; folders only when empty" disabled={!selected.length} onClick={() => setConfirm(selected)}><Trash2 size={13} /></button>
           <button
@@ -491,7 +574,12 @@ export function FileTree() {
       {ghost && (
         <DragGhost
           path={ghost}
-          action={hover?.path && hover.zone === 'compare' ? 'compare' : dropDir !== null && dropDir !== parentOf(ghost) ? 'move' : null}
+          action={
+            hover?.path && hover.zone === 'compare' ? 'compare'
+              : dropDir === null ? null
+                : dropActionAt(dropDir, dropKind === 'move') !== 'move' ? dropActionAt(dropDir, dropKind === 'move')
+                  : dropDir !== parentOf(ghost) ? 'move' : null
+          }
           bare={nativeDrag}
         />
       )}
@@ -499,12 +587,24 @@ export function FileTree() {
         <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1.5 rounded-md bg-amber-600/95 px-2 py-1.5 text-xs text-white">
           <GitCompareArrows size={13} /> Compare {baseName(hover.from)} with {baseName(hover.path)}
         </div>
+      ) : dropDir !== null && dropActionAt(dropDir, dropKind === 'move') === 'refused' ? (
+        <div data-drop-refused="" className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1.5 rounded-md bg-red-700/95 px-2 py-1.5 text-center text-xs text-white">
+          Folders can't be uploaded to Google Drive yet
+        </div>
+      ) : dropDir !== null && dropActionAt(dropDir, dropKind === 'move') === 'upload' ? (
+        <div data-drop-upload="" className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1.5 rounded-md bg-sky-700/95 px-2 py-1.5 text-center text-xs text-white">
+          <CloudUpload size={13} /> Upload to Google Drive… (you choose where)
+        </div>
       ) : dropDir !== null && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1.5 rounded-md bg-ink/85 px-2 py-1.5 text-xs text-white">
-          <Upload size={13} /> {dropKind === 'move' ? 'Move into' : 'Copy into'} {dropDir || 'the project folder'}
+          <Upload size={13} />
+          {dropKind === 'move' && dropActionAt(dropDir, true) === 'copy'
+            ? `Copy into ${dropDir || 'the project folder'} (Drive files stay in ${DRIVE_DIR}/)`
+            : `${dropKind === 'move' ? 'Move into' : 'Copy into'} ${dropDir || 'the project folder'}`}
         </div>
       )}
       {confirm && <ConfirmDelete paths={confirm} onCancel={() => { setConfirm(null); listRef.current?.focus() }} onConfirm={() => void doDelete(confirm)} />}
+      <DriveUploadDialog />
     </div>
   )
 }
@@ -521,7 +621,15 @@ const BLANK_DRAG_IMAGE = (() => {
  * The dragged deck's row, following the pointer: its name, then what dropping it now does —
  * "Compare" (on another deck's right half), "Move here" (into another folder), or nothing.
  */
-function DragGhost({ path, action, bare }: { path: string; action: 'compare' | 'move' | null; bare?: boolean }) {
+const GHOST_ACTION = {
+  compare: { label: 'Compare', cls: 'bg-amber-600' },
+  move: { label: 'Move here', cls: 'bg-ink' },
+  copy: { label: 'Copy here', cls: 'bg-sky-700' },
+  upload: { label: 'Upload to Drive', cls: 'bg-sky-700' },
+  refused: { label: 'Not here', cls: 'bg-red-700' },
+} as const
+
+function DragGhost({ path, action, bare }: { path: string; action: keyof typeof GHOST_ACTION | null; bare?: boolean }) {
   const el = useRef<HTMLDivElement>(null)
   const below = useRef(0)
   below.current = bare ? 30 : 6 // under the native drag's own picture
@@ -551,11 +659,30 @@ function DragGhost({ path, action, bare }: { path: string; action: 'compare' | '
       {!bare && <span className="shrink-0">{icon(path)}</span>}
       {!bare && <span className="flex min-w-0"><MiddleEllipsis name={baseName(path)} /></span>}
       {action && (
-        <span className={clsx('shrink-0 rounded px-1.5 py-px text-[11px] font-semibold text-white', action === 'compare' ? 'bg-amber-600' : 'bg-ink')}>
-          {action === 'compare' ? 'Compare' : 'Move here'}
+        <span data-ghost-action={action} className={clsx('shrink-0 rounded px-1.5 py-px text-[11px] font-semibold text-white', GHOST_ACTION[action].cls)}>
+          {GHOST_ACTION[action].label}
         </span>
       )}
     </div>
+  )
+}
+
+/** GoogleDrive/: a folder with a cloud — its files are linked to Google Drive. */
+function DriveFolderIcon() {
+  return (
+    <span className="relative inline-flex" data-drive-folder-icon="" title="Files from Google Drive, linked to their Drive files">
+      <Folder size={14} className="text-sky-700" />
+      <Cloud size={9} strokeWidth={2.6} className="absolute -bottom-[3px] -right-[4px] fill-white text-sky-700" />
+    </span>
+  )
+}
+
+/** A native Google Slides deck in Drive (here as an exported .pptx): the deck icon in Slides' yellow. */
+function SlidesDeckIcon() {
+  return (
+    <span className="inline-flex" data-slides-deck-icon="" title="A Google Slides deck in Drive — here as an exported .pptx">
+      <Presentation size={14} className="fill-amber-100 text-amber-500" />
+    </span>
   )
 }
 
@@ -615,6 +742,8 @@ function Row({ node, depth, siblings }: { node: TreeNode; depth: number; sibling
   const target = isDir && c.dropDir === node.path
   // A deck dragged over this deck's row, on its right half (Compare): the row lights up.
   const deckHover = !isDir && c.hover?.path === node.path ? c.hover : null
+  const link = useDriveLink(node.path)
+  const linked = !!link
   const row = (
     <div
       data-drop-dir={isDir ? node.path : parentOf(node.path)}
@@ -641,19 +770,21 @@ function Row({ node, depth, siblings }: { node: TreeNode; depth: number; sibling
           <ChevronRight size={13} className={clsx('text-ink-3 transition-transform', isOpen && 'rotate-90')} />
         </span>
       )}
-      <span className="shrink-0">{isDir ? <Folder size={14} className="text-sky-700" /> : icon(node.path)}</span>
+      <span className="shrink-0">{isDir ? (node.path === DRIVE_DIR ? <DriveFolderIcon /> : <Folder size={14} className="text-sky-700" />) : link?.native ? <SlidesDeckIcon /> : icon(node.path)}</span>
       {isEditing ? <RenameBox node={node} /> : <span data-name className="flex min-w-0"><MiddleEllipsis name={node.name} siblings={siblings} /></span>}
       {!isDir && !isEditing && <NoteCountBadge path={node.path} />}
+      {/* At the row's end (the time, when shown, right after it). */}
+      {!isDir && !isEditing && <DriveLinkBadge path={node.path} className="ml-auto" />}
       {!isDir && !isEditing && c.now != null && node.modified != null && (
-        <span data-age className="tree-age ml-auto shrink-0 pl-1 text-[11px] font-normal tabular-nums text-ink-3/80" title={changedTitle(node.modified)}>
+        <span data-age className={clsx('tree-age shrink-0 pl-1 text-[11px] font-normal tabular-nums text-ink-3/80', !linked && 'ml-auto')} title={changedTitle(node.modified)}>
           {ageLabel(node.modified, c.now)}
         </span>
       )}
     </div>
   )
-  if (!isDir) return row
+  if (!isDir) return <>{row}<DriveCloudRow path={node.path} depth={depth} /></>
   return (
-    <div data-drop-dir={node.path} className={clsx(target && 'bg-accent-soft/70 ring-2 ring-inset ring-accent/40')}>
+    <div data-drop-dir={node.path} className={clsx(target && (c.dropRefused ? 'bg-red-50 ring-2 ring-inset ring-red-400/60' : 'bg-accent-soft/70 ring-2 ring-inset ring-accent/40'))}>
       {row}
       {isOpen && node.children?.map((ch) => <Row key={ch.path} node={ch} depth={depth + 1} siblings={namesOf(node.children!)} />)}
     </div>
