@@ -166,9 +166,9 @@ export type ServerEvent =
   | { type: 'chatUpdated'; chatId: string }
   | { type: 'screenshot'; requestId: string; projectId: string; deck: string; slideIndex: number; showNotes?: boolean }
   /** The agent's review_changes: list / decide the open comparison's review items. */
-  | { type: 'review'; requestId: string; projectId: string; deck: string; action: string; decision: string; keys: string[]; slides: number[]; kinds: string[] }
+  | { type: 'review'; requestId: string; projectId: string; deck: string; action: string; decision: string; keys: string[]; slides: number[]; kinds: string[]; note?: string; text?: string | null; keep?: string }
   /** The agent's compare_decks: open the comparison and post its summary back. */
-  | { type: 'compare'; requestId: string; projectId: string; deck: string; base: { kind: 'file'; path: string } | { kind: 'snapshot'; snapshotId: string; path: string; label: string } }
+  | { type: 'compare'; requestId: string; projectId: string; deck: string; base: { kind: 'file'; path: string } | { kind: 'snapshot'; snapshotId: string; path: string; label: string }; mergeBase?: { path: string; label: string; snapshotId?: string } }
   /** A project's Google Drive links changed (checked, synced; `added`: files just picked). */
   | { type: 'drive'; projectId: string; added?: string[]; uploaded?: boolean }
   /** How far a Drive transfer is (`value` 0 – 1 of the whole action); `done`: it ended. `path`: the linked file, or `GoogleDrive` for files being added / uploaded. */

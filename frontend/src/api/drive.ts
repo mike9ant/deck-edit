@@ -47,6 +47,8 @@ export const driveApi = {
   /** Download Drive's version (now, or an older one) into GoogleDrive/.drive/. */
   copy: (pid: string, path: string, revisionId?: string) =>
     json<{ path: string; label: string; marker: string }>('POST', `/projects/${pid}/drive/copy`, { path, revisionId }),
+  /** The version both sides started from (the last sync point's), into GoogleDrive/.drive/ — for a three-way merge. */
+  base: (pid: string, path: string) => json<{ path: string; label: string; marker: string }>('POST', `/projects/${pid}/drive/copy`, { path, base: true }),
   revisions: (pid: string, path: string) =>
     json<{ revisions: DriveRevision[]; native: boolean }>('GET', `/projects/${pid}/drive/revisions?path=${encodeURIComponent(path)}`),
   /** The local file now includes Drive's version `marker` (a review took its changes in). */

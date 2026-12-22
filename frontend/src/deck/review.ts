@@ -17,6 +17,11 @@ import type { MergePlan, ShapeOp, SlideEdits } from './mergeDecks'
 
 export type Decision = 'accept' | 'reject'
 export type Decisions = Record<string, Decision>
+/**
+ * Item key → the text it ends up with: both sides' edits combined (a merge conflict resolved so —
+ * see merge3.ts). For a changed shape (on the side its decision keeps) or speaker notes.
+ */
+export type Combined = Record<string, string>
 
 export type ItemKind = 'slide-added' | 'slide-removed' | 'slide-moved' | 'shape' | 'notes' | 'comment' | 'props'
 
@@ -111,7 +116,7 @@ function afterOf(id: string, ownOrder: string[], counterpart: Map<string, string
  * Apply: From with the accepted changes. Slides keep From's order, except accepted moves and
  * accepted new slides, which take their place in To's order.
  */
-export function applyPlan(d: DeckDiff, decisions: Decisions, from: PresentationData, to: PresentationData): MergePlan {
+export function applyPlan(d: DeckDiff, decisions: Decisions, from: PresentationData, to: PresentationData, combined: Combined = {}): MergePlan {
   const ok = (key: string) => decisions[key] === 'accept'
   const edits = new Map<string, SlideEdits>()
   type Entry = { target: string } | { source: string }
@@ -131,21 +136,27 @@ export function applyPlan(d: DeckDiff, decisions: Decisions, from: PresentationD
     const toOrder = order(to, r.newSlide)
     const shapes: ShapeOp[] = []
     for (const s of r.shapes) {
-      if (!ok(shapeKey(r, s))) continue
+      const text = s.kind === 'changed' ? combined[shapeKey(r, s)] : undefined
+      if (!ok(shapeKey(r, s))) {
+        if (text !== undefined) shapes.push({ op: 'text', targetId: s.oldId!, text })
+        continue
+      }
       if (s.kind === 'changed') shapes.push({ op: 'replace', targetId: s.oldId!, sourceId: s.id })
       else if (s.kind === 'added') shapes.push({ op: 'insert', sourceId: s.id, afterId: afterOf(s.id, toOrder, newToOld) })
       else shapes.push({ op: 'delete', targetId: s.id })
+      if (text !== undefined) shapes.push({ op: 'text', targetId: s.oldId!, text })
     }
     const comments = (r.comments ?? []).filter((c) => ok(`${row}|comment|${c.id}`))
     const e: SlideEdits = {
       sourcePart: r.newSlide!,
       shapes,
       notes: !!r.notes && ok(`${row}|notes`),
+      notesText: r.notes ? combined[`${row}|notes`] : undefined,
       props: !!r.props && ok(`${row}|props`),
       comments: comments.filter((c) => c.kind !== 'removed').map((c) => c.id),
       removeComments: comments.filter((c) => c.kind !== 'added').map((c) => c.id),
     }
-    if (e.shapes.length || e.notes || e.props || e.comments?.length || e.removeComments?.length) edits.set(r.oldSlide!, e)
+    if (e.shapes.length || e.notes || e.notesText !== undefined || e.props || e.comments?.length || e.removeComments?.length) edits.set(r.oldSlide!, e)
   }
   // A move not accepted: the slide goes back after the slide it followed in From.
   const fromIndex = new Map(from.slides.map((s, i) => [s.id, i]))
@@ -169,7 +180,7 @@ export function applyPlan(d: DeckDiff, decisions: Decisions, from: PresentationD
  * The review preview: To with the rejected changes put back (From's version). Slides stay as in
  * To (rejected new / removed / moved slides are shown by their marks, not moved about).
  */
-export function previewPlan(d: DeckDiff, decisions: Decisions, from: PresentationData, to: PresentationData): MergePlan {
+export function previewPlan(d: DeckDiff, decisions: Decisions, from: PresentationData, to: PresentationData, combined: Combined = {}): MergePlan {
   const no = (key: string) => decisions[key] === 'reject'
   const edits = new Map<string, SlideEdits>()
   for (const r of d.rows) {
@@ -179,13 +190,17 @@ export function previewPlan(d: DeckDiff, decisions: Decisions, from: Presentatio
     const fromOrder = order(from, r.oldSlide)
     const shapes: ShapeOp[] = []
     for (const s of r.shapes) {
-      if (!no(shapeKey(r, s))) continue
-      if (s.kind === 'changed') shapes.push({ op: 'replace', targetId: s.id, sourceId: s.oldId! })
-      else if (s.kind === 'added') shapes.push({ op: 'delete', targetId: s.id })
-      else shapes.push({ op: 'insert', sourceId: s.id, afterId: afterOf(s.id, fromOrder, oldToNew) })
+      const text = s.kind === 'changed' ? combined[shapeKey(r, s)] : undefined
+      if (no(shapeKey(r, s))) {
+        if (s.kind === 'changed') shapes.push({ op: 'replace', targetId: s.id, sourceId: s.oldId! })
+        else if (s.kind === 'added') shapes.push({ op: 'delete', targetId: s.id })
+        else shapes.push({ op: 'insert', sourceId: s.id, afterId: afterOf(s.id, fromOrder, oldToNew) })
+      }
+      if (text !== undefined) shapes.push({ op: 'text', targetId: s.id, text })
     }
-    const e: SlideEdits = { sourcePart: r.oldSlide, shapes, notes: !!r.notes && no(`${row}|notes`), props: !!r.props && no(`${row}|props`) }
-    if (e.shapes.length || e.notes || e.props) edits.set(r.newSlide, e)
+    const notesText = r.notes ? combined[`${row}|notes`] : undefined
+    const e: SlideEdits = { sourcePart: r.oldSlide, shapes, notes: !!r.notes && no(`${row}|notes`), notesText, props: !!r.props && no(`${row}|props`) }
+    if (e.shapes.length || e.notes || notesText !== undefined || e.props) edits.set(r.newSlide, e)
   }
   return { order: to.slides.map((s) => ({ target: s.id })), edits }
 }

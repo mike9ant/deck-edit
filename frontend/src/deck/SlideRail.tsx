@@ -20,6 +20,7 @@ import { requestEdit, useEditMode } from '../store/editGuard'
 import { useInnerWidth } from '../components/useInnerWidth'
 import type { DeckDiff, SlideDiff, SummaryLine } from './deckDiff'
 import { lineItems, rowItems, rowState, type Decision, type Decisions } from './review'
+import { groupOrigin, type Origin } from './merge3'
 import { DiffSummary, ThumbWordMarks } from './CompareView'
 import type { DeckComment } from './comments'
 import { deckWide, useFind } from './find'
@@ -56,7 +57,14 @@ export interface RailCompare {
   /** A summary line under the pointer: mark its shapes (null: none). */
   onHover(slideIndex: number, ids: string[] | null): void
   /** Reviewing: the decisions, and deciding items (the rail is read-only meanwhile). */
-  review?: { decisions: Decisions; decide(keys: string[], d: Decision | null): void; header: React.ReactNode }
+  review?: { decisions: Decisions; decide(keys: string[], d: Decision | null): void; header: React.ReactNode; merge?: RailMerge }
+}
+
+/** A three-way merge's review: whose each item is, the agent's resolutions, and what "theirs" is called. */
+export interface RailMerge {
+  origins: Record<string, Origin>
+  ai: Record<string, { note: string }>
+  theirs: string
 }
 
 export function SlideRail({ session, width, compare, comments }: { session: DeckSession; width: number; compare?: RailCompare; comments?: Map<string, DeckComment[]> }) {
@@ -104,7 +112,10 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
   const reviewOf = (r: SlideDiff) => review && ((l: SummaryLine | { moved: true }) => {
     const items = lineItems(r, l)
     if (!items.length) return undefined
-    return { state: rowState(items, review.decisions), decide: (d: Decision | null) => review.decide(items.map((i) => i.key), d) }
+    const keys = items.map((i) => i.key)
+    const m = review.merge
+    const ai = m && keys.map((k) => m.ai[k]?.note).filter(Boolean).join(' · ')
+    return { state: rowState(items, review.decisions), decide: (d: Decision | null) => review.decide(keys, d), ...(m ? { origin: groupOrigin(m.origins, keys), ai: ai || undefined, theirs: m.theirs } : {}) }
   })
   /** Accept / reject the whole slide: on hover, at the bottom of its summary. */
   const slideButtons = (r: SlideDiff) => {
@@ -123,7 +134,12 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
   /** A reviewed slide's thumbnail: accepted — a green ring; not accepted — greyed. */
   const thumbTone = (r: SlideDiff | undefined) => {
     if (!review || !r) return undefined
-    const st = rowState(rowItems(r), review.decisions)
+    const items = rowItems(r)
+    // A merge conflict not decided yet: marked red until it is.
+    if (review.merge && items.some((i) => review.merge!.origins[i.key] === 'both' && !review.decisions[i.key])) return 'conflict'
+    const st = rowState(items, review.decisions)
+    // (A merge: your own changes, kept, aren't greyed like changes turned down.)
+    if (st === 'reject' && review.merge && items.every((i) => review.merge!.origins[i.key] === 'mine')) return undefined
     return st === 'accept' ? 'accept' : st === 'reject' ? 'reject' : undefined
   }
   const removedRows = (after: string) =>
@@ -139,7 +155,7 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
           onClick={() => compare.onShowRemoved(on ? null : r.oldSlide!)}
         >
           <div className="w-5 shrink-0 pt-0.5 text-right text-[11px] tabular-nums text-red-400">–</div>
-          <div className={clsx('relative overflow-hidden rounded-[3px] ring-offset-1', on ? 'ring-2 ring-red-500' : 'ring-1 ring-red-300 group-hover:ring-red-400', thumbTone(r) === 'accept' && 'outline outline-2 outline-emerald-500', thumbTone(r) === 'reject' && 'opacity-50')}>
+          <div className={clsx('relative overflow-hidden rounded-[3px] ring-offset-1', on ? 'ring-2 ring-red-500' : 'ring-1 ring-red-300 group-hover:ring-red-400', thumbTone(r) === 'accept' && 'outline outline-2 outline-emerald-500', thumbTone(r) === 'reject' && 'opacity-50', thumbTone(r) === 'conflict' && 'outline outline-2 outline-red-600')}>
             <div className="opacity-40 grayscale">
               <SlideRender deckKey={`${key}#base`} pres={compare.basePres!} slide={old} version={0} width={thumbW} thumbnail />
             </div>
@@ -431,6 +447,7 @@ export function SlideRail({ session, width, compare, comments }: { session: Deck
                     isCurrent && !compare?.removed ? 'ring-2 ring-accent' : isPicked ? 'ring-2 ring-accent/50' : 'ring-1 ring-hair group-hover:ring-ink-3',
                     thumbTone(diffRow) === 'accept' && 'outline outline-2 outline-offset-1 outline-emerald-500',
                     thumbTone(diffRow) === 'reject' && 'opacity-45 grayscale',
+                    thumbTone(diffRow) === 'conflict' && 'outline outline-2 outline-offset-1 outline-red-600',
                     // Reviewing: a slide with nothing to decide steps back (half faded, colors kept).
                     review && diffRow?.status === 'same' && 'opacity-50',
                   )}

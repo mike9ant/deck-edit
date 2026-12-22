@@ -15,6 +15,10 @@
 //! A native Google Slides deck comes as an exported .pptx and can't be sent back (Drive would have
 //! to re-import the whole deck) — "Get from Drive" only, for now.
 //!
+//! At every sync point the content both sides had is kept as the file's *base* (`keep_base`, in
+//! `<data_dir>/drive/base/`): a merge of Drive's changes with local ones compares each side with
+//! it to tell whose each difference is (three-way; frontend merge3.ts).
+//!
 //! Drive's version of a file (now, or an older one from its history) can be downloaded into
 //! `GoogleDrive/.drive/` — hidden from the file list, read-only in the app — to look at or to
 //! compare with the local file.
@@ -136,6 +140,9 @@ pub struct DriveLink {
     /// When this native deck was last replaced from here: Google goes on processing the import, and
     /// may touch the deck again a little later (see `finish_push`).
     pub pushed_at: Option<String>,
+    /// The sync point (Drive's marker then) whose content is kept as this file's base — the version
+    /// both sides started from, for telling whose change each difference is in a merge (`keep_base`).
+    pub base_of: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -183,6 +190,12 @@ impl DriveLinks {
 
     fn file(&self, pid: &str) -> PathBuf {
         self.dir.join(format!("{pid}.json"))
+    }
+
+    /// Where a linked file's base is kept (see `DriveLink::base_of`).
+    fn base_file(&self, pid: &str, file_id: &str) -> PathBuf {
+        let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect::<String>();
+        self.dir.join("base").join(safe(pid)).join(safe(file_id))
     }
 
     fn read(&self, pid: &str) -> Vec<DriveLink> {
@@ -265,10 +278,15 @@ async fn views(state: &AppState, pid: &str) -> Result<Value> {
                 .map(|l| {
                     let local = local_md5(&root, l);
                     let status = status_of(l, local.as_deref());
-                    // Same bytes on both sides: that's the new sync point.
+                    // Same bytes on both sides: that's the new sync point (and its base those bytes).
                     if status == "synced" && (l.synced.marker != l.remote.marker || local.as_deref() != Some(l.local_md5.as_str())) {
                         l.synced = l.remote.clone();
                         l.local_md5 = local.clone().unwrap_or_default();
+                        let base = st.drive_links.base_file(&pid2, &l.file_id);
+                        let copied = resolve_under(&root, &l.path).ok().is_some_and(|src| {
+                            base.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::copy(src, &base).is_ok()
+                        });
+                        l.base_of = copied.then(|| l.synced.marker.clone());
                     }
                     let copy = l.copy.as_ref().filter(|c| c.marker == l.remote.marker && root.join(&c.path).is_file()).map(|c| c.path.clone());
                     json!({
@@ -467,6 +485,51 @@ fn synced_now(state: &AppState, pid: &str, path: &str, f: &DriveFile, local_md5:
     })
 }
 
+/// Keep `bytes` as the base of the linked file at `path`: what both sides were at the sync point
+/// `marker` (Drive's marker then). A merge later tells whose change each difference is by it.
+async fn keep_base(state: &AppState, pid: &str, path: &str, marker: &str, bytes: Bytes) {
+    let Some(l) = state.drive_links.load(pid).into_iter().find(|l| l.path == path) else { return };
+    let file = state.drive_links.base_file(pid, &l.file_id);
+    let wrote = tokio::task::spawn_blocking(move || write_atomic(&file, &bytes)).await;
+    let ok = matches!(wrote, Ok(Ok(())));
+    if !ok {
+        tracing::warn!("couldn't keep the base version of {path}: {wrote:?}");
+    }
+    let _ = state.drive_links.update(pid, |links| {
+        if let Some(l) = links.iter_mut().find(|l| l.path == path) {
+            l.base_of = ok.then(|| marker.to_string());
+        }
+    });
+}
+
+/// The base of a linked file (see `keep_base`): kept, or — for links from before bases were kept —
+/// the version of the last sync point from the download cache or Drive's history. None when it
+/// can't be had (an older Slides deck version Deck Edit didn't keep).
+async fn base_bytes(state: &AppState, pid: &str, link: &DriveLink) -> Result<Option<Bytes>> {
+    if link.base_of.as_deref() == Some(link.synced.marker.as_str()) {
+        if let Ok(b) = tokio::fs::read(state.drive_links.base_file(pid, &link.file_id)).await {
+            return Ok(Some(Bytes::from(b)));
+        }
+    }
+    if link.synced.marker.is_empty() {
+        return Ok(None);
+    }
+    let api = DriveApi::new(&state.google);
+    let f = api.get(&link.file_id).await?;
+    if link.native {
+        let at = crate::drive_api::Revision { modified_time: Some(link.synced.marker.clone()), ..Default::default() };
+        return Ok(state.drive_cache.revision(&api, &f, &at).await.ok());
+    }
+    if let Some(b) = state.drive_cache.get(&format!("md5-{}", link.synced.marker)).await {
+        return Ok(Some(b));
+    }
+    let revs = api.revisions(&link.file_id).await?;
+    match revs.iter().find(|r| r.md5_checksum.as_deref() == Some(link.synced.marker.as_str())) {
+        Some(r) => Ok(state.drive_cache.revision(&api, &f, r).await.ok()),
+        None => Ok(None),
+    }
+}
+
 /// How long after a push Google's own touches to a replaced Slides deck are expected.
 const PUSH_SETTLES: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
 
@@ -498,12 +561,13 @@ async fn take_in(state: &AppState, api: &DriveApi<'_>, pid: &str, root: &Path, p
     }
     let md5 = md5_hex(&bytes);
     let full = resolve_under(root, path)?;
-    write_file(full.clone(), bytes).await?;
+    write_file(full.clone(), bytes.clone()).await?;
     if only_if.is_some() {
         // What was just sent, back from Google: the page doesn't mark its slides as changed.
         state.watchers.note_self_write(&full, &crate::files::etag_of(&full).unwrap_or_default(), "drive-push");
     }
     synced_now(state, pid, path, f, md5)?;
+    keep_base(state, pid, path, &f.marker(), bytes).await;
     Ok(true)
 }
 
@@ -528,11 +592,14 @@ async fn wait_until_settled(api: &DriveApi<'_>, up: DriveFile) -> DriveFile {
 /// finish, then make its result the local file, so both sides are the same deck — later comparisons
 /// show what people changed, not what Google's conversion did. False when the local file stays as it
 /// was pushed: it was edited meanwhile, someone else saved the deck, or the download failed.
-async fn finish_push(state: &AppState, progress: &Progress, pid: &str, root: &Path, path: &str, up: DriveFile, pushed_md5: String) -> Result<bool> {
+async fn finish_push(state: &AppState, progress: &Progress, pid: &str, root: &Path, path: &str, up: DriveFile, pushed: Bytes) -> Result<bool> {
     progress.stage("Google is converting the deck…", 0.5, 0.5);
     let api = DriveApi::with_progress(&state.google, progress);
-    // In step as of the upload, whatever happens next.
+    let pushed_md5 = md5_hex(&pushed);
+    // In step as of the upload, whatever happens next; the deck as sent is the base until Google's
+    // version of it comes back.
     synced_now(state, pid, path, &up, pushed_md5.clone())?;
+    keep_base(state, pid, path, &up.marker(), pushed.clone()).await;
     let now = chrono::Utc::now().to_rfc3339();
     state.drive_links.update(pid, |links| {
         if let Some(l) = links.iter_mut().find(|l| l.path == path) {
@@ -551,6 +618,7 @@ async fn finish_push(state: &AppState, progress: &Progress, pid: &str, root: &Pa
                 tracing::warn!("Google's version of {path} after a push: {e}");
             }
             synced_now(state, pid, path, &f, pushed_md5)?;
+            keep_base(state, pid, path, &f.marker(), pushed).await;
             Ok(false)
         }
     }
@@ -637,13 +705,14 @@ async fn send(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b)
     let up = api.upload(&link.file_id, bytes.clone(), &mime).await?;
     let mut took_in = false;
     if link.native {
-        took_in = finish_push(&state, &progress, &id, &root, &b.path, up, md5).await?;
+        took_in = finish_push(&state, &progress, &id, &root, &b.path, up, bytes).await?;
     } else {
         // Drive's newest version is these very bytes.
         if let Some(k) = crate::drive_cache::key_now(&up) {
             state.drive_cache.put(&k, &bytes).await;
         }
         synced_now(&state, &id, &b.path, &up, md5)?;
+        keep_base(&state, &id, &b.path, &up.marker(), bytes).await;
     }
     state.publish(json!({ "type": "drive", "projectId": id }));
     let mut out = views(&state, &id).await?;
@@ -678,6 +747,9 @@ struct CopyBody {
     path: String,
     /// An older version (from `revisions`); none: Drive's version now.
     revision_id: Option<String>,
+    /// The base instead: the version both sides started from (the last sync point's).
+    #[serde(default)]
+    base: bool,
 }
 
 /// Download Drive's version (now, or an older one) into `GoogleDrive/.drive/`, to look at or
@@ -685,6 +757,17 @@ struct CopyBody {
 async fn copy(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b): Json<CopyBody>) -> Result<Json<Value>> {
     let root = state.projects.folder(&id)?;
     let link = find(&state, &id, &b.path)?;
+    let (stem, ext) = stem_ext(&link.path);
+    if b.base {
+        let bytes = base_bytes(&state, &id, &link).await?.ok_or_else(|| {
+            AppError::NotFound("The version you both started from isn't available (Google only gives out a Slides deck's current version, and Deck Edit didn't keep that one).".into())
+        })?;
+        let rel = format!("{COPIES_DIR}/{} — base{ext}", safe_name(&stem));
+        write_file(resolve_under(&root, &rel)?, bytes).await?;
+        let who = link.synced.modified_by.clone().unwrap_or_default();
+        let label = format!("Base · {} · {who}", local_time(link.synced.modified_time.as_deref(), "%b %-d, %H:%M"));
+        return Ok(Json(json!({ "path": rel, "label": label, "marker": link.synced.marker })));
+    }
     let progress = Progress::new(&state, &id, &b.path);
     progress.stage("Downloading Drive’s version…", 0.0, 1.0);
     let api = DriveApi::with_progress(&state.google, &progress);
@@ -692,7 +775,6 @@ async fn copy(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b)
         progress.expect(md.len());
     }
     let f = api.get(&link.file_id).await?;
-    let (stem, ext) = stem_ext(&link.path);
     let (bytes, rel, label, marker) = match &b.revision_id {
         None => {
             let bytes = state.drive_cache.content(&api, &f).await?;
@@ -768,10 +850,11 @@ struct MergedBody {
 /// the Drive side of the sync point; the local side stays as it was, so the merged file shows as
 /// changed here — ready to send.
 async fn merged(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b): Json<MergedBody>) -> Result<Json<Value>> {
+    let root = state.projects.folder(&id)?;
     let ok = state.drive_links.update(&id, |links| {
-        let Some(l) = links.iter_mut().find(|l| l.path == b.path) else { return false };
+        let Some(l) = links.iter_mut().find(|l| l.path == b.path) else { return None };
         if b.marker.is_empty() {
-            return false;
+            return None;
         }
         if l.remote.marker == b.marker {
             l.synced = l.remote.clone();
@@ -779,10 +862,17 @@ async fn merged(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(
             l.synced.marker = b.marker.clone();
         }
         l.synced_at = chrono::Utc::now().to_rfc3339();
-        true
+        // Drive's version just taken in (downloaded as `copy`) is the next merge's base.
+        Some(l.copy.clone().filter(|c| c.marker == b.marker).map(|c| c.path))
     })?;
-    if !ok {
+    let Some(copy) = ok else {
         return Err(AppError::NotFound(format!("{} isn't linked to Google Drive", b.path)));
+    };
+    match copy.and_then(|c| std::fs::read(root.join(c)).ok()) {
+        Some(bytes) => keep_base(&state, &id, &b.path, &b.marker, Bytes::from(bytes)).await,
+        None => {
+            let _ = state.drive_links.update(&id, |links| links.iter_mut().filter(|l| l.path == b.path).for_each(|l| l.base_of = None));
+        }
     }
     state.publish(json!({ "type": "drive", "projectId": id }));
     Ok(Json(views(&state, &id).await?))
@@ -790,7 +880,14 @@ async fn merged(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(
 
 /// Stop linking a file (it stays in the project; Drive is untouched).
 async fn unlink(State(state): State<AppState>, AxPath(id): AxPath<String>, Json(b): Json<PathBody>) -> Result<Json<Value>> {
-    state.drive_links.update(&id, |links| links.retain(|l| l.path != b.path))?;
+    let gone = state.drive_links.update(&id, |links| {
+        let gone: Vec<String> = links.iter().filter(|l| l.path == b.path).map(|l| l.file_id.clone()).collect();
+        links.retain(|l| l.path != b.path);
+        gone
+    })?;
+    for file_id in gone {
+        let _ = std::fs::remove_file(state.drive_links.base_file(&id, &file_id));
+    }
     state.publish(json!({ "type": "drive", "projectId": id }));
     Ok(Json(views(&state, &id).await?))
 }
@@ -824,9 +921,13 @@ pub(crate) async fn add_linked_file(state: &AppState, pid: &str, root: &Path, f:
     let full = unique_path(&root.join(DRIVE_DIR).join(local_name(f)));
     let rel = full.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let md5 = md5_hex(&bytes);
-    write_file(full, bytes).await?;
+    write_file(full, bytes.clone()).await?;
+    // The base for a later merge: what came from Drive.
+    let base = state.drive_links.base_file(pid, &f.id);
+    let kept = tokio::task::spawn_blocking(move || write_atomic(&base, &bytes)).await.is_ok_and(|r| r.is_ok());
     let now = chrono::Utc::now().to_rfc3339();
     let link = DriveLink {
+        base_of: kept.then(|| f.marker()),
         path: rel.clone(),
         file_id: f.id.clone(),
         mime_type: f.mime_type.clone(),

@@ -11,7 +11,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getTyping, useTyping } from './liveTyping'
-import { ArrowRight, ArrowLeftRight, Check, Cloud, GitCompareArrows, History, ListChecks, Loader2, X } from 'lucide-react'
+import { ArrowRight, ArrowLeftRight, Check, Cloud, GitCompareArrows, GitMerge, History, ListChecks, Loader2, X } from 'lucide-react'
 import { isDriveCopy } from '../store/editGuard'
 import clsx from 'clsx'
 import { MiddleEllipsis } from '../components/MiddleEllipsis'
@@ -21,8 +21,12 @@ import { SlideRender } from './SlideRender'
 import { diffDecks, lcsKeep, typingPatch, type Box, type ChangeKind, type Op, type ShapeDiff, type SlideDiff, type SummaryLine } from './deckDiff'
 import { liveInfo, liveSide, reviewUnsaved, useCompare, type Compare, type SideInfo } from './compareStore'
 import { reviewItems, type Decision } from './review'
+import type { Origin } from './merge3'
 import { ApplyDialog } from './ReviewView'
+import { CompareWithDialog } from './CompareWithDialog'
 import { askConfirm } from '../components/confirmDialog'
+
+const baseName = (p: string) => p.split('/').pop() ?? p
 
 export const KIND_COLORS: Record<ChangeKind | 'moved', { dot: string; box: string; tag: string; text: string }> = {
   added: { dot: 'bg-emerald-500', box: 'border-emerald-500 bg-emerald-400/15', tag: 'bg-emerald-600', text: 'text-emerald-800' },
@@ -134,6 +138,7 @@ function SideChip({ label, info, tone, backup, drive }: { label: string; info: S
 export function CompareBar({ compare, session }: { compare: Compare; session: DeckSession }) {
   const { swap, close, setView, update } = useCompare()
   const [applying, setApplying] = useState(false)
+  const [pickingBase, setPickingBase] = useState(false)
   const [now, setNow] = useState<SideInfo | null>(null)
   useEffect(() => {
     let live = true
@@ -161,7 +166,13 @@ export function CompareBar({ compare, session }: { compare: Compare; session: De
         <SideChip label="From" info={compare.baseInfo ?? (compare.base ? { name: compare.base.path.split('/').pop() ?? '' } : null)} tone="before" backup={compare.base.kind === 'snapshot'} drive={compare.base.kind === 'file' && isDriveCopy(compare.base.path)} />
         <ArrowRight size={14} className="shrink-0 text-ink-3" />
         <SideChip label="To" info={now} tone="after" drive={isDriveCopy(compare.path)} />
-        {compare.base.kind === 'file' && (
+        {/* A three-way merge: the version both grew from, which places each difference as theirs / yours / both. */}
+        {compare.merge && (
+          <span data-merge-base="" className="flex min-w-0 max-w-[30%] shrink items-center gap-1 rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] text-violet-900" title={`Three-way merge. Base — the version both grew from: ${compare.merge.label}`}>
+            <GitMerge size={11} className="shrink-0" /> <span className="shrink-0 font-semibold">Base</span> <MiddleEllipsis name={compare.merge.label} />
+          </span>
+        )}
+        {compare.base.kind === 'file' && !compare.merge && (
           <button
             className="icon-btn h-6 w-6 shrink-0"
             title="Swap — show the other file, compared with this one"
@@ -217,6 +228,19 @@ export function CompareBar({ compare, session }: { compare: Compare; session: De
             </button>
           ))}
         </div>
+        {/* Three-way merge: with a base both decks grew from, each side's own changes are found — theirs
+            taken, yours kept, only the ones both made left to decide. */}
+        {compare.base.kind === 'file' && !compare.merge && (
+          <button
+            data-merge-three-way=""
+            className="flex items-center gap-1 rounded border border-hair bg-white px-1.5 py-0.5 text-ink-2 hover:bg-paper"
+            title="Three-way merge: pick the version both decks grew from. To's own changes are taken, From's kept, and only what both changed is left for you (or the AI) to decide. Apply writes into From."
+            disabled={compare.loading}
+            onClick={() => setPickingBase(true)}
+          >
+            <GitMerge size={12} /> 3-way…
+          </button>
+        )}
         {/* Review: go through To's changes, accept or not, and apply the accepted ones to From. */}
         <button
           className={clsx('flex items-center gap-1 rounded border px-1.5 py-0.5', compare.review ? 'border-violet-400 bg-violet-600 text-white' : 'border-hair bg-white text-ink-2 hover:bg-paper')}
@@ -249,6 +273,21 @@ export function CompareBar({ compare, session }: { compare: Compare; session: De
         </button>
       </div>
       </div>
+      {pickingBase && compare.base.kind === 'file' && (
+        <CompareWithDialog
+          pid={compare.pid}
+          path={compare.path}
+          exclude={[compare.base.path]}
+          title={<>Merge: the version <span className="text-ink-2">{baseName(compare.base.path)}</span> and <span className="text-ink-2">{baseName(compare.path)}</span> both grew from…</>}
+          hint={`Each difference is placed by this base: changed only in ${baseName(compare.path)} — taken; only in ${baseName(compare.base.path)} — kept; in both — a conflict. Apply writes the result into ${baseName(compare.base.path)}.`}
+          onClose={() => setPickingBase(false)}
+          onPick={async (picked) => {
+            if (compare.base.kind !== 'file') return
+            if (reviewUnsaved(compare) && !(await askConfirm(`Start the merge? Your ${reviewUnsaved(compare)} accepted change(s) haven't been applied and will be lost.`, 'Merge'))) return
+            void useCompare.getState().openMerge(compare.pid, compare.base.path, compare.path, { path: picked, label: baseName(picked) })
+          }}
+        />
+      )}
       {applying && compare.review && <ApplyDialog compare={compare} items={compare.diff ? reviewItems(compare.diff) : []} onClose={() => setApplying(false)} />}
     </div>
   )
@@ -458,22 +497,24 @@ function reviewTagText(s: ShapeDiff, d: Decision | undefined): string {
 }
 
 /** A tag on the review preview: its change, then ✓ (accept) and ✗ (reject) — clicked again, undecided. */
-function ReviewTag({ s, of, text, decision, at, onDecide }: { s: ShapeDiff; of: ShapeDiff[]; text: string; decision: Decision | undefined; at: { x: number; y: number }; onDecide(s: ShapeDiff[], d: Decision | null): void }) {
+function ReviewTag({ s, of, text, decision, at, onDecide, origin, ai, theirs }: { s: ShapeDiff; of: ShapeDiff[]; text: string; decision: Decision | undefined; at: { x: number; y: number }; onDecide(s: ShapeDiff[], d: Decision | null): void; origin?: Origin; ai?: string; theirs?: string }) {
   const btn = 'flex h-[13px] w-[13px] items-center justify-center rounded-sm border text-[9px] leading-none'
   return (
     <div
       className={clsx(
         'pointer-events-auto absolute flex max-w-[320px] items-center gap-1 whitespace-nowrap rounded border bg-white px-1 text-[10px] font-medium leading-[13px] shadow',
-        decision === 'accept' ? 'border-emerald-500 text-emerald-800' : decision === 'reject' ? 'border-ink-3/60 text-ink-3' : 'border-amber-500 text-ink-2',
+        origin === 'both' && !decision ? 'border-red-500 text-ink-2 ring-2 ring-red-300' : decision === 'accept' ? 'border-emerald-500 text-emerald-800' : decision === 'reject' ? 'border-ink-3/60 text-ink-3' : 'border-amber-500 text-ink-2',
+        ai && 'ring-2 ring-violet-400',
       )}
       style={{ left: at.x, top: at.y }}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {decision === 'accept' && <span className="font-bold text-emerald-600">✓</span>}
       {decision === 'reject' && <span className="text-ink-3">↺</span>}
+      <OriginTag origin={origin} ai={ai} theirs={theirs} decided={!!decision} />
       <span className="min-w-0 truncate">{decision !== 'reject' && s.ops && of.length === 1 ? <OpsText ops={s.ops} /> : text}</span>
-      <button className={clsx(btn, decision === 'accept' ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-hair text-emerald-700 hover:bg-emerald-50')} title={decision === 'accept' ? 'Accepted — click to undecide' : 'Accept this change'} onClick={() => onDecide(of, decision === 'accept' ? null : 'accept')}>✓</button>
-      <button className={clsx(btn, decision === 'reject' ? 'border-ink-3 bg-ink-3 text-white' : 'border-hair text-ink-3 hover:bg-paper')} title={decision === 'reject' ? 'Not accepted — click to undecide' : 'Don\'t accept this change (keep the From version)'} onClick={() => onDecide(of, decision === 'reject' ? null : 'reject')}>✗</button>
+      <button className={clsx(btn, decision === 'accept' ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-hair text-emerald-700 hover:bg-emerald-50')} title={decision === 'accept' ? 'Accepted — click to undecide' : origin ? `Take ${theirs ?? 'theirs'}'s version` : 'Accept this change'} onClick={() => onDecide(of, decision === 'accept' ? null : 'accept')}>✓</button>
+      <button className={clsx(btn, decision === 'reject' ? 'border-ink-3 bg-ink-3 text-white' : 'border-hair text-ink-3 hover:bg-paper')} title={decision === 'reject' ? 'Not accepted — click to undecide' : origin ? 'Keep your version' : 'Don\'t accept this change (keep the From version)'} onClick={() => onDecide(of, decision === 'reject' ? null : 'reject')}>✗</button>
     </div>
   )
 }
@@ -486,7 +527,7 @@ function ReviewTag({ s, of, text, decision, at, onDecide }: { s: ShapeDiff; of: 
 export function DiffOverlay({ shapes, scale, side, focus, ratio = 1, review }: {
   shapes: ShapeDiff[]; scale: number; side: 'before' | 'after'; focus?: string[] | null; ratio?: number
   /** Reviewing (on the preview: To with the rejected changes put back): each shape's decision, and a way to change it. */
-  review?: { decisionOf(s: ShapeDiff): Decision | undefined; onDecide(s: ShapeDiff[], d: Decision | null): void }
+  review?: { decisionOf(s: ShapeDiff): Decision | undefined; onDecide(s: ShapeDiff[], d: Decision | null): void; originOf?(s: ShapeDiff): Origin | undefined; aiOf?(s: ShapeDiff): string | undefined; theirs?: string }
 }) {
   const dec = (s: ShapeDiff) => review?.decisionOf(s)
   // The changed words themselves, found in the rendered slide: added ones green (after), removed red
@@ -547,7 +588,7 @@ export function DiffOverlay({ shapes, scale, side, focus, ratio = 1, review }: {
     return place(review ? reviewTagText(s, dec(s)) : tagText(s), r, [s])
   })
   function place(text: string, r: { x: number; y: number }, of: ShapeDiff[]) {
-    const w = Math.min(260, 10 + text.length * 5.6) + (review ? 40 : 0)
+    const w = Math.min(260, 10 + text.length * 5.6) + (review ? 40 : 0) + (review?.originOf ? 50 : 0)
     let y = r.y - 16 >= -above ? r.y - 16 : r.y + 2
     let x = Math.max(0, r.x)
     // Clear of the other tags (down a line) and of the arrows (just past one, sideways).
@@ -587,7 +628,7 @@ export function DiffOverlay({ shapes, scale, side, focus, ratio = 1, review }: {
       {shown.map(({ s }, i) => (
         // A text change shows its words (white tag, so the red and green read); other changes a colored tag.
         !tags[i] ? null : review ? (
-          <ReviewTag key={`t${s.kind}${s.id}${i}`} s={s} of={tags[i]!.of} text={tags[i]!.text} decision={dec(s)} at={tags[i]!} onDecide={review.onDecide} />
+          <ReviewTag key={`t${s.kind}${s.id}${i}`} s={s} of={tags[i]!.of} text={tags[i]!.text} decision={dec(s)} at={tags[i]!} onDecide={review.onDecide} origin={review.originOf?.(s)} ai={review.aiOf?.(s)} theirs={review.theirs} />
         ) : s.ops ? (
           <div
             key={`t${s.kind}${s.id}${i}`}
@@ -668,9 +709,26 @@ export function BaseSlideView({ deckKey, pres, slideId, banner, shapes, marks, f
   )
 }
 
-/** A summary line with its color dot. */
-/** A summary line's review: its items' state, and deciding them. */
-export interface LineReview { state: 'accept' | 'reject' | 'mixed' | 'open'; decide(d: Decision | null): void }
+/**
+ * A summary line's review: its items' state, and deciding them. In a merge also whose change it is
+ * (`origin`), and the agent's note when it resolved it (`ai`).
+ */
+export interface LineReview { state: 'accept' | 'reject' | 'mixed' | 'open'; decide(d: Decision | null): void; origin?: Origin | 'mixed'; ai?: string; theirs?: string }
+
+/** In a merge: whose change, as a small tag (theirs / yours / conflict), and the agent's resolution. */
+export function OriginTag({ origin, ai, theirs = 'theirs', decided }: { origin?: Origin | 'mixed'; ai?: string; theirs?: string; decided?: boolean }) {
+  if (!origin && !ai) return null
+  const look = origin === 'theirs' ? ['bg-sky-100 text-sky-800', theirs, `Changed only in ${theirs}'s version — taken`]
+    : origin === 'mine' ? ['bg-amber-100 text-amber-800', 'yours', 'Changed only in your copy — kept']
+      : origin === 'both' ? (decided ? ['bg-red-50 text-red-700 ring-1 ring-inset ring-red-200', 'conflict', 'You both changed it — decided'] : ['bg-red-600 text-white', 'conflict', 'You both changed it — pick a side: ✓ takes theirs, ✗ keeps yours'])
+        : null
+  return (
+    <>
+      {look && <span data-merge-origin={origin} className={clsx('shrink-0 rounded-sm px-[3px] text-[9px] font-semibold uppercase leading-[12px] tracking-wide', look[0])} title={look[2]}>{look[1]}</span>}
+      {ai && <span data-merge-ai="" className="shrink-0 rounded-sm bg-violet-600 px-[3px] text-[9px] font-semibold leading-[12px] text-white" title={`Resolved by the AI: ${ai}`}>AI</span>}
+    </>
+  )
+}
 
 function Line({ kind, text, ops, what, counts, lines, onPick, onHover, review }: { kind: ChangeKind | 'moved'; text: string; ops?: Op[]; what?: string; counts?: { added: number; removed: number }; lines: 1 | 2 | 3; onPick?(): void; onHover?(on: boolean): void; review?: LineReview }) {
   const tip = ops ? `${what ? `${what}: ` : ''}${ops.map((o) => (o.k === 'del' ? `[−${o.t}]` : o.k === 'add' ? `[+${o.t}]` : o.t)).join(' ')}` : text
@@ -678,7 +736,7 @@ function Line({ kind, text, ops, what, counts, lines, onPick, onHover, review }:
   const fit = lines === 3 ? 'line-clamp-3 break-words' : lines === 2 ? 'line-clamp-2 break-words' : 'truncate'
   return (
     <div
-      className={clsx('group/line relative flex min-w-0 items-start gap-1 rounded-sm', onPick && 'cursor-pointer hover:bg-black/5', review?.state === 'reject' && 'opacity-35')}
+      className={clsx('group/line relative flex min-w-0 items-start gap-1 rounded-sm', onPick && 'cursor-pointer hover:bg-black/5', review?.state === 'reject' && review.origin !== 'mine' && 'opacity-35')}
       title={tip}
       onClick={onPick && ((e) => { e.stopPropagation(); onPick() })}
       onPointerDown={onPick && ((e) => e.stopPropagation()) /* not a slide drag */}
@@ -688,6 +746,7 @@ function Line({ kind, text, ops, what, counts, lines, onPick, onHover, review }:
       {review?.state === 'accept' ? <span className="-mt-px w-1.5 shrink-0 text-[10px] font-bold leading-[13px] text-emerald-600">✓</span>
         : review?.state === 'reject' ? <span className="-mt-px w-1.5 shrink-0 text-[10px] leading-[13px] text-ink-3">↺</span>
           : <span className={clsx('mt-[4px] h-1.5 w-1.5 shrink-0 rounded-full', KIND_COLORS[kind].dot)} />}
+      {review && <OriginTag origin={review.origin} ai={review.ai} theirs={review.theirs} decided={review.state === 'accept' || review.state === 'reject'} />}
       {ops ? (
         <span className={clsx(fit, 'min-w-0 text-ink-2')}>{what && <><span className={KIND_COLORS[kind].text}>{what}</span>{counts && <> (<WordCounts {...counts} />)</>}<span className={KIND_COLORS[kind].text}>:</span> </>}<OpsText ops={ops} /></span>
       ) : (
@@ -696,8 +755,8 @@ function Line({ kind, text, ops, what, counts, lines, onPick, onHover, review }:
       {review && (
         // Accept / reject this line's change(s): on hover, over the line's end.
         <span className="absolute right-0 top-0 hidden items-center gap-0.5 rounded bg-paper pl-1 group-hover/line:flex" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-          <button className={clsx('rounded px-1 text-[10px] font-bold leading-[13px]', review.state === 'accept' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:bg-emerald-100')} title={review.state === 'accept' ? 'Accepted — click to undecide' : 'Accept'} onClick={() => review.decide(review.state === 'accept' ? null : 'accept')}>✓</button>
-          <button className={clsx('rounded px-1 text-[10px] leading-[13px]', review.state === 'reject' ? 'bg-ink-3 text-white' : 'text-ink-3 hover:bg-black/5')} title={review.state === 'reject' ? 'Not accepted — click to undecide' : 'Don\'t accept (keep the From version)'} onClick={() => review.decide(review.state === 'reject' ? null : 'reject')}>✗</button>
+          <button className={clsx('rounded px-1 text-[10px] font-bold leading-[13px]', review.state === 'accept' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:bg-emerald-100')} title={review.state === 'accept' ? 'Accepted — click to undecide' : review.origin ? `Take ${review.theirs ?? 'theirs'}'s version` : 'Accept'} onClick={() => review.decide(review.state === 'accept' ? null : 'accept')}>✓</button>
+          <button className={clsx('rounded px-1 text-[10px] leading-[13px]', review.state === 'reject' ? 'bg-ink-3 text-white' : 'text-ink-3 hover:bg-black/5')} title={review.state === 'reject' ? 'Not accepted — click to undecide' : review.origin ? 'Keep your version' : 'Don\'t accept (keep the From version)'} onClick={() => review.decide(review.state === 'reject' ? null : 'reject')}>✗</button>
         </span>
       )}
     </div>

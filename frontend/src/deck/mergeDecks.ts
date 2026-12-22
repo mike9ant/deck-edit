@@ -44,6 +44,12 @@ export type ShapeOp =
   /** The source's shape is added, just above the target shape `afterId` (else at the back). */
   | { op: 'insert'; sourceId: string; afterId?: string }
   | { op: 'delete'; targetId: string }
+  /**
+   * The target's shape gets this text (paragraphs separated by "\n"): a conflict resolved by
+   * combining both sides' edits. Paragraphs already there with the same text are kept as they are;
+   * new ones take the formatting of the paragraph at their place.
+   */
+  | { op: 'text'; targetId: string; text: string }
 
 export interface SlideEdits {
   /** The slide part in the source the content comes from. */
@@ -51,6 +57,8 @@ export interface SlideEdits {
   shapes: ShapeOp[]
   /** Use the source slide's speaker notes. */
   notes?: boolean
+  /** Then give the notes this text (combined edits; see the `text` shape op). */
+  notesText?: string
   /** Use the source slide's own properties: layout, background, hidden. */
   props?: boolean
   /** Copy these comments (modern comment ids) from the source slide. */
@@ -380,7 +388,10 @@ async function editSlide(dst: Pkg, src: Pkg, dstPart: string, e: SlideEdits, cop
     return copy
   }
   for (const op of e.shapes) {
-    if (op.op === 'delete') {
+    if (op.op === 'text') {
+      const body = t.byId.get(op.targetId)?.getElementsByTagNameNS(NS.p, 'txBody')[0]
+      if (body) setBodyText(body, op.text)
+    } else if (op.op === 'delete') {
       t.byId.get(op.targetId)?.remove()
       t.byId.delete(op.targetId)
     } else if (op.op === 'replace') {
@@ -410,6 +421,7 @@ async function editSlide(dst: Pkg, src: Pkg, dstPart: string, e: SlideEdits, cop
   if (e.props) await copyProps(tdoc, sdoc, dst, src, dstPart, e.sourcePart, copier)
   dst.touch(dstPart, tdoc)
   if (e.notes) await copyNotes(dst, src, dstPart, e.sourcePart, copier)
+  if (e.notesText !== undefined) await setNotesText(dst, dstPart, e.notesText)
   if (e.comments?.length || e.removeComments?.length) await copyComments(dst, src, dstPart, e.sourcePart, e.comments ?? [], e.removeComments ?? [])
 }
 
@@ -475,6 +487,71 @@ async function copyNotes(dst: Pkg, src: Pkg, dstPart: string, srcPart: string, c
     dst.touch(relsPathOf(copied), rdoc)
   }
   await dst.addRel(dstPart, T.notes, copied)
+}
+
+const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+
+/** A paragraph's text, as the diff reads it (runs and fields; line breaks as "\n"). */
+function paraText(p: Element): string {
+  let out = ''
+  for (const c of p.children) {
+    if (c.localName === 'r' || c.localName === 'fld') out += c.getElementsByTagNameNS(A, 't')[0]?.textContent ?? ''
+    else if (c.localName === 'br') out += '\n'
+  }
+  return out
+}
+
+/**
+ * Give a text body (`p:txBody`) this text, paragraphs separated by "\n". A paragraph whose text is
+ * already there is kept whole (its formatting run by run); a new or edited one takes the paragraph
+ * formatting and first run's formatting of the paragraph at its place (else the last one).
+ */
+export function setBodyText(body: Element, text: string) {
+  const doc = body.ownerDocument
+  const paras = [...body.children].filter((c) => c.localName === 'p' && c.namespaceURI === A)
+  const unused = new Set(paras)
+  const lines = text.split('\n')
+  const out = lines.map((line, i) => {
+    const same = paras.find((p) => unused.has(p) && paraText(p) === line)
+    if (same) {
+      unused.delete(same)
+      return same.cloneNode(true) as Element
+    }
+    const model = paras[Math.min(i, paras.length - 1)]
+    const p = doc.createElementNS(A, 'a:p')
+    const child = (el: Element | undefined, name: string) => (el ? [...el.children].find((c) => c.localName === name) : undefined)
+    const pPr = child(model, 'pPr')
+    if (pPr) p.appendChild(pPr.cloneNode(true))
+    if (line) {
+      const r = doc.createElementNS(A, 'a:r')
+      const rPr = child(model ? [...model.children].find((c) => c.localName === 'r') : undefined, 'rPr')
+      if (rPr) r.appendChild(rPr.cloneNode(true))
+      const t = doc.createElementNS(A, 'a:t')
+      t.textContent = line
+      r.appendChild(t)
+      p.appendChild(r)
+    }
+    const end = child(model, 'endParaRPr')
+    if (end) p.appendChild(end.cloneNode(true))
+    return p
+  })
+  for (const p of paras) p.remove()
+  for (const p of out) body.appendChild(p)
+}
+
+/** The slide's speaker notes get this text (its notes page's body; nothing when it has no notes page). */
+async function setNotesText(dst: Pkg, dstPart: string, text: string) {
+  const rel = (await dst.rels(dstPart)).find((r) => r.type === T.notes)
+  const doc = rel && (await dst.xml(rel.target))
+  if (!rel || !doc) return
+  for (const sp of doc.getElementsByTagNameNS(NS.p, 'sp')) {
+    if (sp.getElementsByTagNameNS(NS.p, 'ph')[0]?.getAttribute('type') !== 'body') continue
+    const body = sp.getElementsByTagNameNS(NS.p, 'txBody')[0]
+    if (!body) continue
+    setBodyText(body, text)
+    dst.touch(rel.target, doc)
+    return
+  }
 }
 
 /** Copy comment threads (by id) from the source slide to the target slide, and remove others. */

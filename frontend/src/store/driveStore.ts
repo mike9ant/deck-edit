@@ -287,12 +287,26 @@ export const useDrive = create<DriveState>((set, get) => {
 
     async reviewDriveChanges(pid, path) {
       await saveOpenFiles()
-      const c = await run(path, 'Downloading Drive’s version…', () => fetchCopy(pid, path))
-      if (!c) return
+      const got = await run(path, 'Downloading Drive’s version…', async () => {
+        const c = await fetchCopy(pid, path)
+        // The version both started from: with it, each difference is placed as Drive's or yours.
+        const base = await driveApi.base(pid, path).catch((e: Error) => {
+          toast(`Merging without the version you both started from — ${e.message} Every difference is left for you to decide.`, 'error')
+          return null
+        })
+        return { c, base }
+      })
+      if (!got) return
+      const { c, base } = got
       // Drive's version is the deck shown (its changes are the review's items); your file is the
       // one Apply writes them into.
-      await useCompare.getState().open(pid, c.path, { kind: 'file', path })
-      toast('Drive’s changes are marked on its version. Review: accept the ones to take, then Apply → over your file. Changes that are yours show here too — reject those.')
+      const key = deckKey(pid, c.path)
+      await useCompare.getState().open(pid, c.path, { kind: 'file', path }, base ? { path: base.path, label: base.label } : undefined)
+      if (useCompare.getState().compares[key]?.error) return
+      await useCompare.getState().startReview(key)
+      toast(base
+        ? 'Drive’s changes are taken and yours kept; only conflicts (you both changed the same thing) are left to decide. Check, then Apply → over your file, then send it.'
+        : 'Drive’s changes are marked on its version. Accept the ones to take, then Apply → over your file. Changes that are yours show here too — reject those.')
     },
 
     async revisions(pid, path) {

@@ -172,7 +172,7 @@ function DriveMenu({ link, anchor, onClose }: { link: DriveLinkView; anchor: HTM
       if (canCompare) actions.push(compareItem())
       break
     case 'both':
-      if (deck) actions.push(item('Merge Drive’s changes into yours…', () => d.reviewDriveChanges(pid, path), { primary: true, icon: GitMerge, data: 'review', hint: 'Accept or reject each of them; Apply writes them into your copy — then send it.' }))
+      if (deck) actions.push(item('Merge Drive’s changes into yours…', () => d.reviewDriveChanges(pid, path), { primary: true, icon: GitMerge, data: 'review', hint: 'Drive’s changes are taken and yours kept; you decide only where you both changed the same thing (or ask the AI). Apply, then send.' }))
       if (canCompare) actions.push(compareItem())
       actions.push(
         item('Replace mine with Drive’s version…', async () => {

@@ -30,13 +30,13 @@ import { useEditMode } from '../store/editGuard'
 import { EditDisabledChip } from '../components/EditNotice'
 import { useChat } from '../store/chatStore'
 import { api } from '../api/client'
-import { compareForAgent, reviewUnsaved, useCompare } from './compareStore'
+import { compareForAgent, reviewUnsaved, theirsName, useCompare } from './compareStore'
 import { BaseSlideView, CompareBar, DiffOverlay, SlideFrame, useCompareDiff, type SlideMark } from './CompareView'
 import { CommentDraft, CommentMarkers, CommentPlacer, useDeckComments } from './CommentsView'
 import { addComment, deleteComment, type DeckComment } from './comments'
-import { AppliedNote, ReviewHeader } from './ReviewView'
+import { AiNotes, AppliedNote, ReviewHeader } from './ReviewView'
 import { reviewItems, rowItems, rowKey, rowState, shapeKey, type Decision, type Decisions } from './review'
-import type { SlideDiff } from './deckDiff'
+import type { ShapeDiff, SlideDiff } from './deckDiff'
 import type { PresentationData } from '@diceui/pptx-core'
 
 /** A render version per review preview (each rebuild is a new presentation, so its slides render anew). */
@@ -196,6 +196,8 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
   const baseName = compare?.baseInfo?.name ?? compare?.base.path.split('/').pop() ?? ''
   const review = compare?.review ?? null
   const decide = (keys: string[], d: Decision | null) => useCompare.getState().decide(key, keys, d)
+  const merge = compare?.merge ?? null
+  const theirs = compare ? theirsName(compare) : 'theirs'
   const baseView = compare && basePres && (compare.removed || compare.view === 'before')
     ? compare.removed
       ? <BaseSlideView deckKey={key} pres={basePres} slideId={compare.removed} shapes={[]} marks={false}
@@ -224,10 +226,15 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
       tone="violet"
       frame={reviewFrame}
       banner={<>
-        <b>Reviewing</b> — accept (✓) or reject (✗) each change, or the whole slide; the slide shows the result (rejected changes put back). Read-only.
+        {merge ? (
+          <><b>Merging</b> — {theirs}’s changes are taken (✓), yours kept (✗); where you both changed something (<b className="text-red-700">conflict</b>) pick a side. The slide shows the result. Read-only.</>
+        ) : (
+          <><b>Reviewing</b> — accept (✓) or reject (✗) each change, or the whole slide; the slide shows the result (rejected changes put back). Read-only.</>
+        )}
         {review.building && <Loader2 size={11} className="ml-1 inline animate-spin" />}
         {review.error && <span className="ml-1 text-red-700">{review.error}</span>}
-        {diffRow && <SlideDecision row={diffRow} decisions={review.decisions} decide={decide} labels={['Accept slide', 'Reject slide']} />}
+        {diffRow && <SlideDecision row={diffRow} decisions={review.decisions} decide={decide} labels={merge ? [`Take ${theirs}’s slide`, 'Keep yours'] : ['Accept slide', 'Reject slide']} />}
+        {merge && diffRow && <AiNotes merge={merge} keys={rowItems(diffRow).map((i) => i.key)} onUndo={(k) => decide([k], null)} />}
       </>}
       overlay={(scale) => diffRow && diffRow.shapes.length > 0 ? (
         <DiffOverlay
@@ -236,7 +243,11 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
           side="after"
           ratio={ratio}
           focus={compare!.hover}
-          review={{ decisionOf: (s) => review.decisions[shapeKey(diffRow, s)], onDecide: (ss, d) => decide(ss.map((s) => shapeKey(diffRow, s)), d) }}
+          review={{
+            decisionOf: (s) => review.decisions[shapeKey(diffRow, s)],
+            onDecide: (ss, d) => decide(ss.map((s) => shapeKey(diffRow, s)), d),
+            ...(merge ? { originOf: (s: ShapeDiff) => merge.origins[shapeKey(diffRow, s)], aiOf: (s: ShapeDiff) => merge.ai[shapeKey(diffRow, s)]?.note, theirs } : {}),
+          }}
         />
       ) : null}
     />
@@ -401,7 +412,7 @@ export function DeckView({ pid, path }: { pid: string; path: string }) {
             },
             // Hovering a line of the slide in view marks its shapes there.
             onHover: (i, ids) => useCompare.getState().update(key, { hover: ids && i === useDecks.getState().sessions[key]?.slideIndex ? ids : null }),
-            review: review && compare.diff ? { decisions: review.decisions, decide, header: <ReviewHeader compare={compare} items={reviewItems(compare.diff)} onDecide={decide} /> } : undefined,
+            review: review && compare.diff ? { decisions: review.decisions, decide, header: <ReviewHeader compare={compare} items={reviewItems(compare.diff)} onDecide={decide} />, merge: compare.merge ? { origins: compare.merge.origins, ai: compare.merge.ai, theirs: theirsName(compare) } : undefined } : undefined,
           } : undefined}
         />
         <Splitter width={railShown} min={120} max={420} onChange={(w) => setWidth('rail', w)} />

@@ -1,6 +1,7 @@
 /**
  * Deck → Compare With… (desktop menu): pick another deck of the project to compare this one with —
  * the same as dropping one deck onto another in the Files panel (the newer file is To).
+ * With `onPick`, the same list picks a deck for something else (a three-way merge's base).
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -18,19 +19,30 @@ function decks(nodes: TreeNode[], out: string[] = []): string[] {
   return out
 }
 
-export function CompareWithDialog({ pid, path, onClose }: { pid: string; path: string; onClose(): void }) {
+export function CompareWithDialog({ pid, path, onClose, onPick, exclude = [], title, hint }: {
+  pid: string
+  path: string
+  onClose(): void
+  /** Instead of comparing: hand the picked deck over. */
+  onPick?(path: string): void
+  /** Decks not to offer (besides `path`). */
+  exclude?: string[]
+  title?: React.ReactNode
+  hint?: string
+}) {
   const tree = useApp((s) => s.tree)
   const [filter, setFilter] = useState('')
   const [at, setAt] = useState(0)
   const input = useRef<HTMLInputElement>(null)
-  const all = useMemo(() => decks(tree).filter((p) => p !== path), [tree, path])
+  const all = useMemo(() => decks(tree).filter((p) => p !== path && !exclude.includes(p)), [tree, path, exclude.join('\n')]) // eslint-disable-line react-hooks/exhaustive-deps
   const shown = all.filter((p) => p.toLowerCase().includes(filter.trim().toLowerCase()))
   useEffect(() => input.current?.focus(), [])
   useEffect(() => setAt(0), [filter])
 
   const pick = (other: string) => {
     onClose()
-    void useCompare.getState().openFiles(pid, other, path)
+    if (onPick) onPick(other)
+    else void useCompare.getState().openFiles(pid, other, path)
   }
   const onKey = (e: React.KeyboardEvent) => {
     e.stopPropagation()
@@ -42,8 +54,8 @@ export function CompareWithDialog({ pid, path, onClose }: { pid: string; path: s
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-[12vh]" onMouseDown={onClose}>
-      <div className="w-[480px] rounded-xl bg-white p-3 text-sm shadow-2xl" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Compare with another deck">
-        <div className="mb-2 font-medium">Compare <span className="text-ink-2">{path.split('/').pop()}</span> with…</div>
+      <div className="w-[480px] rounded-xl bg-white p-3 text-sm shadow-2xl" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label={onPick ? 'Pick a deck' : 'Compare with another deck'}>
+        <div className="mb-2 font-medium">{title ?? <>Compare <span className="text-ink-2">{path.split('/').pop()}</span> with…</>}</div>
         <input
           ref={input}
           className="mb-2 w-full rounded-md border border-hair px-2 py-1.5 outline-none focus:border-accent"
@@ -67,7 +79,7 @@ export function CompareWithDialog({ pid, path, onClose }: { pid: string; path: s
             </button>
           ))}
         </div>
-        <div className="mt-2 text-[11px] text-ink-3">The newer of the two is shown as To. You can also drop one deck onto another in the Files panel.</div>
+        <div className="mt-2 text-[11px] text-ink-3">{hint ?? 'The newer of the two is shown as To. You can also drop one deck onto another in the Files panel.'}</div>
       </div>
     </div>
   )

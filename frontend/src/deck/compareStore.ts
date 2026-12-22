@@ -12,14 +12,16 @@ import { create } from 'zustand'
 import { buildPresentation, materializeAllSlides, readPptx, type PresentationData } from '@diceui/pptx-core'
 import { api } from '../api/client'
 import { useApp } from '../store/appStore'
+import { isDriveCopy } from '../store/editGuard'
 import { deckKey, type DeckSession } from './deckStore'
 import { slideIdsFromXml } from './deckModel'
 import { uniqueShapeIds } from './packageHygiene'
 import { readNotes, readNotesCached } from './speakerNotes'
 import { readDeckComments } from './comments'
-import { describeDiff, fingerprintPictures, type DeckDiff, type DeckSide } from './deckDiff'
+import { describeDiff, diffDecks, fingerprintPictures, nodeText, type DeckDiff, type DeckSide } from './deckDiff'
 import { mergeDecks } from './mergeDecks'
-import { applyPlan, previewPlan, reviewItems, rowKey, type Decision, type Decisions } from './review'
+import { applyPlan, previewPlan, reviewItems, rowKey, type Combined, type Decision, type Decisions } from './review'
+import { classify, originDecisions, type Origin } from './merge3'
 import { flushDeckSaves, useDecks } from './deckStore'
 import type { ServerEvent } from '../api/types'
 
@@ -61,7 +63,45 @@ export interface Compare {
   baseBytes: ArrayBuffer | null
   /** Reviewing the To deck's changes (accept / reject each), null when not. */
   review: ReviewState | null
+  /** A three-way merge: From is yours, To theirs, and this the version both grew from. */
+  merge: MergeState | null
 }
+
+/**
+ * A three-way merge (merge3.ts): whose each review item is — theirs (taken), yours (kept), or a
+ * conflict — and how the agent resolved conflicts it was asked to.
+ */
+export interface MergeState {
+  /** The version both started from. */
+  base: DeckSide
+  /** What it is ("Base · Dec 14, 7:41 · Ann"). */
+  label: string
+  /** Item key → whose change it is (worked out for each comparison). */
+  origins: Record<string, Origin>
+  /** Item key → the agent's resolution: why, and (combined) the text it ends up with. */
+  ai: Record<string, AiResolution>
+}
+
+export interface AiResolution {
+  note: string
+  /** Both sides' edits combined into this text (on the side the decision keeps). */
+  text?: string
+}
+
+/** The version both sides of a merge grew from: a deck in the project, or one in a backup. */
+export interface MergeBaseRef {
+  path: string
+  /** What it is, for the compare bar and the agent ("Base · Dec 14, 7:41 · Ann", "deck.pptx (before this turn)"). */
+  label: string
+  snapshotId?: string
+}
+
+/** What a merge calls the To side: "Drive" for Drive's version, else "theirs". */
+export const theirsName = (c: Compare) => (isDriveCopy(c.path) ? 'Drive' : 'theirs')
+
+/** The combined texts of a merge's resolutions (for the plans). */
+export const combinedOf = (m: MergeState | null): Combined =>
+  Object.fromEntries(Object.entries(m?.ai ?? {}).filter(([, r]) => r.text !== undefined).map(([k, r]) => [k, r.text!]))
 
 /**
  * A review: which of the To deck's changes are accepted, the preview (To with the rejected
@@ -76,7 +116,7 @@ export interface ReviewState {
   building: boolean
   error: string | null
   /** Apply's result: where it wrote, the backup taken first (overwrite), and the accepted changes it applied (acceptedSig). */
-  applied: { at: number; path: string; overwrote: boolean; snapshotId?: string; decisions: string; before?: Decisions } | null
+  applied: { at: number; path: string; overwrote: boolean; snapshotId?: string; decisions: string; before?: Decisions; merge?: MergeState | null } | null
 }
 
 /**
@@ -99,8 +139,16 @@ export function reviewUnsaved(c: Compare | undefined): number {
 
 interface CompareStore {
   compares: Record<string, Compare>
-  /** Compare the deck at `path` (shown, live) with `base`. */
-  open(pid: string, path: string, base: BaseRef): Promise<void>
+  /**
+   * Compare the deck at `path` (shown, live) with `base`. `mergeBase`: a three-way merge — the
+   * version both grew from (a file), so each difference is placed as theirs, yours or a conflict.
+   */
+  open(pid: string, path: string, base: BaseRef, mergeBase?: MergeBaseRef): Promise<void>
+  /**
+   * A three-way merge, in review: `theirs` shown, `yours` the From deck (Apply writes it), placed by
+   * `base` — the version both grew from. Theirs-only changes are taken, yours kept, conflicts open.
+   */
+  openMerge(pid: string, yours: string, theirs: string, base: MergeBaseRef): Promise<void>
   /** Compare two decks of the project: the older one is the base, the newer one is shown. */
   openFiles(pid: string, a: string, b: string): Promise<void>
   /** Show the other file instead (and this one as the base). */
@@ -113,8 +161,10 @@ interface CompareStore {
   /** Review the To deck's changes (the deck is read-only meanwhile). */
   startReview(key: string): Promise<void>
   stopReview(key: string): void
-  /** Accept / reject items (null: undecided again). */
+  /** Accept / reject items (null: undecided again). The user's own decision drops the agent's resolution of those items. */
   decide(key: string, items: string[], d: Decision | null): void
+  /** The agent resolved a merge conflict: its decision (or the text combining both), and why. */
+  resolve(key: string, item: string, d: Decision | null, r: AiResolution): void
   /** Write From with the accepted changes: over the From file (after a backup) or as a new file. Returns the path written. */
   applyReview(key: string, to: { overwrite: true } | { newPath: string }): Promise<string>
   /** Put the From file back as it was before Apply overwrote it. */
@@ -217,22 +267,91 @@ async function rebuildPreview(key: string) {
   const session = useDecks.getState().sessions[key]
   if (!c?.review || !c.diff || !c.baseSide || !c.baseBytes || !session?.pres) return
   const decisions = c.review.decisions
-  if (!Object.values(decisions).includes('reject')) {
+  const combined = combinedOf(c.merge)
+  if (!Object.values(decisions).includes('reject') && !Object.keys(combined).length) {
     st.update(key, { review: { ...c.review, preview: null, building: false, error: null } })
     return
   }
   st.update(key, { review: { ...c.review, building: true } })
   try {
-    const plan = previewPlan(c.diff, decisions, c.baseSide.pres, session.pres)
+    const plan = previewPlan(c.diff, decisions, c.baseSide.pres, session.pres, combined)
     const pres = await readForView(await mergeDecks(c.review.toBytes, c.baseBytes, plan))
     const now = useCompare.getState().compares[key]?.review
     // A later click started another build: that one wins.
-    if (!now || now.decisions !== decisions) return
+    if (!now || now.decisions !== decisions || useCompare.getState().compares[key]?.merge?.ai !== c.merge?.ai) return
     useCompare.getState().update(key, { review: { ...now, preview: pres, building: false, error: null } })
   } catch (e) {
     const now = useCompare.getState().compares[key]?.review
     if (now) useCompare.getState().update(key, { review: { ...now, building: false, error: (e as Error).message } })
   }
+}
+
+const classifyRuns = new Map<string, number>()
+
+/**
+ * A three-way merge's comparison was worked out (again): place each difference by the base — theirs,
+ * yours, a conflict — and, while reviewing, decide the ones not decided yet accordingly (theirs
+ * taken, yours kept; conflicts stay open).
+ */
+async function classifyMerge(key: string) {
+  const run = (classifyRuns.get(key) ?? 0) + 1
+  classifyRuns.set(key, run)
+  const c = useCompare.getState().compares[key]
+  const session = useDecks.getState().sessions[key]
+  if (!c?.merge || !c.diff || !c.baseSide || !session?.pres) return
+  const theirs = await liveSide(session, true)
+  const diff = c.diff
+  const origins = classify(diff, diffDecks(c.merge.base, c.baseSide), diffDecks(c.merge.base, theirs))
+  const now = useCompare.getState().compares[key]
+  if (!now?.merge || classifyRuns.get(key) !== run || now.diff !== diff) return
+  useCompare.getState().update(key, { merge: { ...now.merge, origins } })
+  fillMergeDecisions(key)
+}
+
+/** While reviewing a merge: the items not decided yet get the decision their origin calls for. */
+function fillMergeDecisions(key: string) {
+  const c = useCompare.getState().compares[key]
+  if (!c?.review || !c.merge || !c.diff) return
+  const auto = originDecisions(c.merge.origins)
+  const keys = new Set(reviewItems(c.diff).map((i) => i.key))
+  const decisions = { ...c.review.decisions }
+  let changed = false
+  for (const [k, d] of Object.entries(auto)) {
+    if (keys.has(k) && !decisions[k]) {
+      decisions[k] = d
+      changed = true
+    }
+  }
+  if (!changed) return
+  useCompare.getState().update(key, { review: { ...c.review, decisions } })
+  clearTimeout(previewTimers.get(key))
+  previewTimers.set(key, setTimeout(() => void rebuildPreview(key), 250))
+}
+
+/** "base / yours / theirs" for a conflict, as the agent reads it. */
+function conflictDetail(c: Compare, item: ReturnType<typeof reviewItems>[number], theirs: PresentationData | undefined, mine: DeckDiff | undefined): string {
+  const m = c.merge
+  const r = c.diff?.rows.find((x) => rowKey(x) === item.row)
+  if (!m || !r || !c.baseSide || !theirs || !mine) return ''
+  const q = (s: string | undefined) => (s === undefined ? '(none)' : `“${s.replace(/\n/g, '⏎').slice(0, 400)}”`)
+  // The base slide (and shape) this row stands for, as mine has it (`mine`: base → yours).
+  const brow = mine.rows.find((x) => x.newSlide === r.oldSlide)
+  if (item.kind === 'notes' && r.notes) {
+    const base = brow?.oldSlide ? m.base.notes?.get(brow.oldSlide) : undefined
+    return `\n    base: ${q(base)}\n    yours: ${q(r.notes.old)}\n    theirs: ${q(r.notes.new)}`
+  }
+  if (item.kind === 'shape' && item.shape?.kind === 'changed') {
+    const s = item.shape
+    const bId = brow?.pairs?.find(([, n]) => n === s.oldId)?.[0]
+    const bNode = bId && m.base.pres.slides.find((x) => x.id === brow!.oldSlide)?.nodes.find((n) => n.id === bId)
+    const t = s.text ?? (() => {
+      const mineNode = c.baseSide!.pres.slides.find((x) => x.id === r.oldSlide)?.nodes.find((n) => n.id === s.oldId)
+      const theirsNode = theirs.slides.find((x) => x.id === r.newSlide)?.nodes.find((n) => n.id === s.id)
+      return { old: mineNode ? nodeText(mineNode) : '', new: theirsNode ? nodeText(theirsNode) : '' }
+    })()
+    return `\n    base: ${q(bNode ? nodeText(bNode) : undefined)}\n    yours: ${q(t.old)}\n    theirs: ${q(t.new)}`
+  }
+  return ''
 }
 
 /**
@@ -261,6 +380,18 @@ export async function handleReviewRequest(ev: Extract<ServerEvent, { type: 'revi
     return r?.newIndex != null ? r.newIndex + 1 : r?.oldIndex != null ? r.oldIndex + 1 : 0
   }
   const decisions = c.review?.decisions ?? {}
+  const merge = c.merge
+  const note = ev.note?.trim() ?? ''
+  if (ev.action === 'combine') {
+    const item = items.find((i) => i.key === ev.keys[0])
+    if (ev.keys.length !== 1 || !item) return reply('error: Give the one key (from list) of the change to combine.')
+    if (!merge) return reply('error: Combining is for a merge (a three-way comparison); in this review, accept or reject.')
+    if (!(item.kind === 'notes' || (item.kind === 'shape' && item.shape?.kind === 'changed' && item.shape.what !== 'Table'))) return reply('error: Only a changed shape\'s text or speaker notes can be combined — decide the others.')
+    if (typeof ev.text !== 'string') return reply('error: Give the combined `text`.')
+    const d: Decision = item.kind === 'notes' ? 'reject' : ev.keep === 'mine' ? 'reject' : 'accept'
+    useCompare.getState().resolve(key, item.key, d, { note: note || 'Both edits combined.', text: ev.text })
+    return reply(`Combined: slide ${slideOf(item.row)} now gets that text${item.kind === 'shape' ? ` on ${ev.keep === 'mine' ? 'your' : 'their'} version of the shape` : ''}. The user reviews it, then applies.`)
+  }
   if (ev.action === 'decide') {
     const kinds = new Set(ev.kinds)
     const slides = new Set(ev.slides)
@@ -268,7 +399,9 @@ export async function handleReviewRequest(ev: Extract<ServerEvent, { type: 'revi
     const chosen = items.filter((i) => (!keys.size || keys.has(i.key)) && (!slides.size || slides.has(slideOf(i.row))) && (!kinds.size || kinds.has(i.kind)))
     if (!keys.size && !slides.size && !kinds.size) return reply('error: Say which changes: keys, slides and/or kinds.')
     const d = ev.decision === 'clear' ? null : ev.decision === 'reject' ? 'reject' : 'accept'
-    useCompare.getState().decide(key, chosen.map((i) => i.key), d)
+    // In a merge, the agent's decisions are its resolutions: marked as such, with its note.
+    if (merge) for (const i of chosen) useCompare.getState().resolve(key, i.key, d, { note: note || (d === 'accept' ? 'Took theirs.' : d === 'reject' ? 'Kept yours.' : 'Left open.') })
+    else useCompare.getState().decide(key, chosen.map((i) => i.key), d)
     return reply(`${d ?? 'cleared'}: ${chosen.length} change${chosen.length === 1 ? '' : 's'}. The user applies them with Apply.`)
   }
   // list
@@ -283,8 +416,18 @@ export async function handleReviewRequest(ev: Extract<ServerEvent, { type: 'revi
     const s = i.shape!
     return `${s.what} ${s.kind}${s.details.length ? `: ${s.details.join(', ')}` : ''}${s.text ? ` — “${s.text.old.slice(0, 60)}” → “${s.text.new.slice(0, 60)}”` : ''}`
   }
-  const lines = items.map((i) => `- slide ${slideOf(i.row)} · ${label(i)} · ${decisions[i.key] ?? 'open'} · key: ${i.key}`)
-  return reply(`${items.length} reviewable changes (${c.review ? 'review mode on' : 'review mode off — start it to let the user see your decisions'}):\n${lines.join('\n')}`.slice(0, 20000))
+  const ORIGIN: Record<Origin, string> = { theirs: 'theirs only (taken when accepted)', mine: 'yours only (kept when rejected)', both: 'CONFLICT — both changed it' }
+  const theirsPres = useDecks.getState().sessions[key]?.pres ?? undefined
+  const mineDiff = merge && c.baseSide && items.some((i) => merge.origins[i.key] === 'both') ? diffDecks(merge.base, c.baseSide) : undefined
+  const lines = items.map((i) => {
+    const o = merge?.origins[i.key]
+    const ai = merge?.ai[i.key]
+    return `- slide ${slideOf(i.row)} · ${label(i)} · ${decisions[i.key] ?? 'open'}${o ? ` · ${ORIGIN[o]}` : ''}${ai ? ` · resolved by you: ${ai.note}` : ''} · key: ${i.key}${o === 'both' ? conflictDetail(c, i, theirsPres, mineDiff) : ''}`
+  })
+  const head = merge
+    ? `A three-way merge: From is the user's copy ("yours"), To is theirs; base: ${merge.label}. ${items.length} differences — accept takes theirs, reject keeps yours.`
+    : `${items.length} reviewable changes`
+  return reply(`${head} (${c.review ? 'review mode on' : 'review mode off — start it to let the user see your decisions'}):\n${lines.join('\n')}`.slice(0, 30000))
 }
 
 /** The review's items (for the agent and the bulk choices). */
@@ -327,9 +470,10 @@ export async function handleCompareRequest(ev: Extract<ServerEvent, { type: 'com
     setTimeout(() => void reply('error: The app is showing another project — the user needs to open this one to compare its decks.'), 5000)
     return
   }
-  if (!/\.pptx$/i.test(ev.deck) || !/\.pptx$/i.test(ev.base.path)) return reply('error: Only .pptx decks can be compared.')
+  if (!/\.pptx$/i.test(ev.deck) || !/\.pptx$/i.test(ev.base.path) || (ev.mergeBase && !/\.pptx$/i.test(ev.mergeBase.path))) return reply('error: Only .pptx decks can be compared.')
   const key = deckKey(ev.projectId, ev.deck)
-  await useCompare.getState().open(ev.projectId, ev.deck, ev.base)
+  if (ev.mergeBase) await useCompare.getState().openMerge(ev.projectId, ev.base.path, ev.deck, ev.mergeBase)
+  else await useCompare.getState().open(ev.projectId, ev.deck, ev.base)
   const done = await new Promise<string>((resolve) => {
     const started = Date.now()
     const check = () => {
@@ -338,7 +482,19 @@ export async function handleCompareRequest(ev: Extract<ServerEvent, { type: 'com
       if (!c) return resolve('error: The comparison was closed.')
       if (c.error) return resolve(`error: ${c.error}`)
       if (deckError && !useDecks.getState().sessions[key]?.pres) return resolve(`error: Couldn't open ${ev.deck}: ${deckError}`)
-      if (c.diff) {
+      // A merge: once each difference is placed (theirs / yours / conflict).
+      if (ev.mergeBase && c.diff && c.merge && c.review) {
+        const items = reviewItems(c.diff)
+        if (items.length && !items.every((i) => c.merge!.origins[i.key])) return void setTimeout(check, 300)
+        const n = (o: Origin) => items.filter((i) => c.merge!.origins[i.key] === o).length
+        return resolve(
+          `Three-way merge open in the app as a review — ${baseName(ev.base.path)} (yours, Apply writes into it) with ${baseName(ev.deck)} (theirs), base: ${c.merge.label}.\n` +
+            `${items.length} difference${items.length === 1 ? '' : 's'}: ${n('theirs')} changed only in theirs (taken), ${n('mine')} only in yours (kept), ${n('both')} conflict${n('both') === 1 ? '' : 's'} (changed in both — open).` +
+            (n('both') ? ' review_changes list shows each conflict with its base / yours / theirs text; resolve with decide or combine (with a note) if the user asks.' : '') +
+            ' The user checks it and applies.',
+        )
+      }
+      if (c.diff && !ev.mergeBase) {
         const before = `${c.baseInfo?.name ?? baseName(ev.base.path)}${c.baseInfo?.detail ? ` (${c.baseInfo.detail})` : ''}`
         return resolve(`${describeDiff(c.diff, before, baseName(ev.deck))}\n\n(The comparison is open in the app for the user.)`)
       }
@@ -359,13 +515,13 @@ export const useCompare = create<CompareStore>((set, get) => {
   return {
     compares: {},
 
-    async open(pid, path, base) {
+    async open(pid, path, base, mergeBase) {
       const key = deckKey(pid, path)
       const app = useApp.getState()
       set({
         compares: {
           ...get().compares,
-          [key]: { pid, path, base, loading: true, error: null, baseSide: null, baseInfo: null, diff: null, view: 'after', removed: null, marks: true, hover: null, baseBytes: null, review: null },
+          [key]: { pid, path, base, loading: true, error: null, baseSide: null, baseInfo: null, diff: null, view: 'after', removed: null, marks: true, hover: null, baseBytes: null, review: null, merge: null },
         },
       })
       app.openFile(path)
@@ -374,11 +530,25 @@ export const useCompare = create<CompareStore>((set, get) => {
         const { bytes, etag } = base.kind === 'file' ? await api.readFile(pid, base.path) : await api.readSnapshotFile(pid, base.snapshotId, base.path)
         const { side, by } = await readSide(bytes)
         const info: SideInfo = { name: baseName(base.path), detail: base.kind === 'snapshot' ? base.label : undefined, mtime: mtimeOf(etag), by }
+        // A merge: the version both grew from, read before the comparison shows (its diff is placed by it).
+        const baseFile = mergeBase && await (mergeBase.snapshotId ? api.readSnapshotFile(pid, mergeBase.snapshotId, mergeBase.path) : api.readFile(pid, mergeBase.path)).catch((e: Error) => {
+          throw new Error(`Couldn't read the merge base ${mergeBase.label}: ${e.message}`)
+        })
+        const merge: MergeState | null = mergeBase && baseFile ? { base: (await readSide(baseFile.bytes)).side, label: mergeBase.label, origins: {}, ai: {} } : null
         if (get().compares[key]?.base !== base) return // replaced meanwhile
-        patch(key, { loading: false, baseSide: side, baseInfo: info, baseBytes: bytes })
+        patch(key, { loading: false, baseSide: side, baseInfo: info, baseBytes: bytes, merge })
       } catch (e) {
-        patch(key, { loading: false, error: `Couldn't read ${baseName(base.path)}: ${(e as Error).message}` })
+        const msg = (e as Error).message
+        patch(key, { loading: false, error: msg.startsWith("Couldn't read the merge base") ? msg : `Couldn't read ${baseName(base.path)}: ${msg}` })
       }
+    },
+
+    async openMerge(pid, yours, theirs, base) {
+      await flushDeckSaves() // (the versions are read from disk)
+      const key = deckKey(pid, theirs)
+      await get().open(pid, theirs, { kind: 'file', path: yours }, base)
+      if (get().compares[key]?.error) return
+      await get().startReview(key)
     },
 
     async openFiles(pid, a, b) {
@@ -410,9 +580,12 @@ export const useCompare = create<CompareStore>((set, get) => {
 
     setDiff(key, diff) {
       patch(key, { diff })
+      const c = get().compares[key]
+      // A merge: whose each difference is, worked out for this comparison.
+      if (c?.merge) void classifyMerge(key)
       // A review with rejected changes: its preview follows the new comparison.
-      const r = get().compares[key]?.review
-      if (r && Object.values(r.decisions).includes('reject')) {
+      const r = c?.review
+      if (r && (Object.values(r.decisions).includes('reject') || Object.keys(combinedOf(c.merge)).length)) {
         clearTimeout(previewTimers.get(key))
         previewTimers.set(key, setTimeout(() => void rebuildPreview(key), 250))
       }
@@ -433,6 +606,7 @@ export const useCompare = create<CompareStore>((set, get) => {
       await useDecks.getState().saveNow(key)
       const { bytes } = await api.readFile(c.pid, c.path)
       patch(key, { view: 'after', removed: null, marks: true, review: { decisions: {}, toBytes: bytes, preview: null, building: false, error: null, applied: null } })
+      fillMergeDecisions(key)
     },
 
     stopReview(key) {
@@ -447,8 +621,26 @@ export const useCompare = create<CompareStore>((set, get) => {
         if (d) decisions[k] = d
         else delete decisions[k]
       }
-      patch(key, { review: { ...c.review, decisions } })
+      // Decided by the user: the agent's resolution of those items (its combined text) no longer applies.
+      let merge = c.merge
+      if (merge && items.some((k) => merge!.ai[k])) {
+        const ai = { ...merge.ai }
+        for (const k of items) delete ai[k]
+        merge = { ...merge, ai }
+      }
+      patch(key, { review: { ...c.review, decisions }, merge })
       // The preview (rejected changes put back) is rebuilt once the clicking settles.
+      clearTimeout(previewTimers.get(key))
+      previewTimers.set(key, setTimeout(() => void rebuildPreview(key), 250))
+    },
+
+    resolve(key, item, d, r) {
+      const c = get().compares[key]
+      if (!c?.review || !c.merge) return
+      const decisions = { ...c.review.decisions }
+      if (d) decisions[item] = d
+      else delete decisions[item]
+      patch(key, { review: { ...c.review, decisions }, merge: { ...c.merge, ai: { ...c.merge.ai, [item]: r } } })
       clearTimeout(previewTimers.get(key))
       previewTimers.set(key, setTimeout(() => void rebuildPreview(key), 250))
     },
@@ -457,7 +649,7 @@ export const useCompare = create<CompareStore>((set, get) => {
       const c = get().compares[key]
       const session = useDecks.getState().sessions[key]
       if (!c?.review || !c.diff || !c.baseSide || !c.baseBytes || !session?.pres) throw new Error('The comparison isn\'t ready.')
-      const plan = applyPlan(c.diff, c.review.decisions, c.baseSide.pres, session.pres)
+      const plan = applyPlan(c.diff, c.review.decisions, c.baseSide.pres, session.pres, combinedOf(c.merge))
       const bytes = await mergeDecks(c.baseBytes, c.review.toBytes, plan)
       let path: string
       let snapshotId: string | undefined
@@ -480,7 +672,9 @@ export const useCompare = create<CompareStore>((set, get) => {
           // list (the comparison is worked out again against the updated file); the rest keep
           // their decisions. Undo apply brings the old decisions back.
           const kept = Object.fromEntries(Object.entries(r.decisions).filter(([, d]) => d !== 'accept')) as Decisions
-          patch(key, { review: { ...r, decisions: kept, preview: null, applied: { at: Date.now(), path, overwrote: true, snapshotId, decisions: acceptedSig(kept), before: r.decisions } } })
+          // A merge applied: From has it all now — what still differs from theirs is yours (kept).
+          const merge = get().compares[key]?.merge ?? null
+          patch(key, { merge: null, review: { ...r, decisions: kept, preview: null, applied: { at: Date.now(), path, overwrote: true, snapshotId, decisions: acceptedSig(kept), before: r.decisions, merge } } })
           await reloadBase(key)
         } else {
           patch(key, { review: { ...r, applied: { at: Date.now(), path, overwrote: false, snapshotId, decisions: acceptedSig(r.decisions) } } })
@@ -497,7 +691,7 @@ export const useCompare = create<CompareStore>((set, get) => {
       await api.restoreSnapshotFile(c.pid, a.snapshotId, a.path)
       await reloadOpenDeck(c.pid, a.path)
       // The file is as it was: compare with it again, with the decisions made before Apply.
-      patch(key, { review: { ...c.review!, decisions: a.before ?? c.review!.decisions, preview: null, applied: null } })
+      patch(key, { review: { ...c.review!, decisions: a.before ?? c.review!.decisions, preview: null, applied: null }, ...(a.merge ? { merge: a.merge } : {}) })
       if (a.overwrote) await reloadBase(key)
       clearTimeout(previewTimers.get(key))
       previewTimers.set(key, setTimeout(() => void rebuildPreview(key), 250))

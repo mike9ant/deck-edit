@@ -99,7 +99,7 @@ async fn mcp(
 /// Mark the tools that only read as `readOnlyHint` — Claude Code's plan mode
 /// blocks MCP tools it can't tell are read-only.
 fn with_annotations(mut tools: Value) -> Value {
-    const READ_ONLY: [&str; 9] = ["list_notes", "get_user_view", "screenshot_slide", "search_conversations", "read_conversation", "compare_decks", "review_changes", "web_search", "web_fetch"];
+    const READ_ONLY: [&str; 10] = ["list_notes", "get_user_view", "screenshot_slide", "search_conversations", "read_conversation", "compare_decks", "merge_decks", "review_changes", "web_search", "web_fetch"];
     if let Some(arr) = tools.as_array_mut() {
         for t in arr {
             let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
@@ -226,14 +226,31 @@ fn tool_defs() -> Value {
             }
         },
         {
+            "name": "merge_decks",
+            "description": "Three-way merge of two versions of a deck that grew from one base — e.g. the user's copy and a colleague's, both edited from the same original. Opens it in the app as a review: `theirs` is shown, and each difference from `yours` is placed by `base` (the version both started from): changed only in theirs — taken; only in yours — kept; changed in both — a conflict, left open. Returns how many of each. Then use review_changes (list / decide / combine, with notes) to resolve conflicts if the user asks; the user applies (Apply writes the result into `yours`, after a backup). Give the base as `base` (a .pptx in the project) or `base_since` (`yours` as it was before this turn, or before this chat's first turn).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "yours": { "type": "string", "description": "The deck the result goes into (the From side), relative to the project folder." },
+                    "theirs": { "type": "string", "description": "The other version, whose changes are taken in (the To side, shown)." },
+                    "base": { "type": "string", "description": "The version both grew from (a .pptx in the project)." },
+                    "base_since": { "type": "string", "enum": ["turn_start", "chat_start"], "description": "Instead of `base`: `yours` as it was before this turn, or before this chat's first turn (a backup)." }
+                },
+                "required": ["yours", "theirs"]
+            }
+        },
+        {
             "name": "review_changes",
-            "description": "Work on the review of an open comparison (see compare_decks): the user goes through the To deck's changes and accepts or rejects each — accepted changes are applied to the From deck (or a new copy) when the user presses Apply. Actions: `start` (turn review mode on), `list` (every reviewable change with its key, slide, what changed and its status), `decide` (accept / reject / clear changes chosen by `keys`, and/or `slides` (To slide numbers; removed slides: their From number), and/or `kinds`). You can't apply — the user does. Use it when the user asks you to accept or reject changes (\"accept Constantine's text edits on slides 2–5\").",
+            "description": "Work on the review of an open comparison (see compare_decks): the user goes through the To deck's changes and accepts or rejects each — accepted changes are applied to the From deck (or a new copy) when the user presses Apply. Actions: `start` (turn review mode on), `list` (every reviewable change with its key, slide, what changed and its status), `decide` (accept / reject / clear changes chosen by `keys`, and/or `slides` (To slide numbers; removed slides: their From number), and/or `kinds`), `combine` (a merge conflict: give one changed shape or speaker notes — `keys` with one key — the `text` that keeps both sides' edits). You can't apply — the user does. Use it when the user asks you to accept or reject changes (\"accept Constantine's text edits on slides 2–5\").\n\nA merge (the review of a three-way merge — e.g. Drive's version into the user's copy): `list` says whose each change is — theirs (taken), yours (kept) or a conflict (both changed it; base / yours / theirs text shown). To resolve conflicts: `decide` accept (take theirs) or reject (keep yours), or `combine`; always give a short `note` saying why — the user sees it on the change and reviews what you resolved before applying.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "deck": { "type": "string", "description": "The deck open in the comparison (the To deck), relative to the project folder." },
-                    "action": { "type": "string", "enum": ["start", "list", "decide"] },
+                    "action": { "type": "string", "enum": ["start", "list", "decide", "combine"] },
                     "decision": { "type": "string", "enum": ["accept", "reject", "clear"], "description": "For decide." },
+                    "note": { "type": "string", "description": "Decide / combine: why, in a sentence — shown to the user on the change." },
+                    "text": { "type": "string", "description": "Combine: the shape's (or notes') whole text, paragraphs separated by \\n." },
+                    "keep": { "type": "string", "enum": ["theirs", "mine"], "description": "Combine, a shape: whose version of the shape (position, formatting) carries the text. Default theirs." },
                     "keys": { "type": "array", "items": { "type": "string" }, "description": "Item keys from list." },
                     "slides": { "type": "array", "items": { "type": "integer" }, "description": "Slide numbers (all of a slide's changes)." },
                     "kinds": { "type": "array", "items": { "type": "string", "enum": ["slide-added", "slide-removed", "slide-moved", "shape", "notes", "comment", "props"] }, "description": "Only changes of these kinds." }
@@ -542,6 +559,50 @@ async fn call_tool(state: &AppState, chat_id: &str, name: &str, args: &Value) ->
                 }
             }
         }
+        "merge_decks" => {
+            let (yours, theirs) = (s("yours"), s("theirs"));
+            if yours.is_empty() || theirs.is_empty() || yours == theirs {
+                return text_result("Give the two versions: `yours` (the result goes into it) and `theirs` (another deck).".into(), true);
+            }
+            if state.events.receiver_count() == 0 {
+                return text_result("The app isn't open in a browser, so decks can't be merged right now.".into(), true);
+            }
+            let base = s("base");
+            let merge_base = if !base.is_empty() {
+                json!({ "path": base, "label": base.rsplit('/').next().unwrap_or(&base) })
+            } else {
+                let since = s("base_since");
+                let snapshot = if since == "chat_start" {
+                    chat.turns.iter().find_map(|t| t.snapshot_id.clone())
+                } else if since == "turn_start" {
+                    chat.turns.iter().rev().find_map(|t| t.snapshot_id.clone())
+                } else {
+                    return text_result("Give the version both grew from: `base` (a deck in the project) or `base_since`.".into(), true);
+                };
+                let Some(sid) = snapshot else {
+                    return text_result("There's no backup to use as the base yet — give `base` (a deck) instead.".into(), true);
+                };
+                let label = if since == "chat_start" { "before this chat" } else { "before this turn" };
+                json!({ "path": yours, "snapshotId": sid, "label": format!("{} ({label})", yours.rsplit('/').next().unwrap_or(&yours)) })
+            };
+            let rid = uuid::Uuid::new_v4().to_string();
+            let (tx, rx) = oneshot::channel();
+            state.screenshots.lock().unwrap().insert(rid.clone(), tx);
+            state.publish(json!({
+                "type": "compare", "requestId": rid, "projectId": pid, "deck": theirs,
+                "base": { "kind": "file", "path": yours }, "mergeBase": merge_base,
+            }));
+            match tokio::time::timeout(Duration::from_secs(120), rx).await {
+                Ok(Ok(text)) => match text.strip_prefix("error:") {
+                    Some(e) => text_result(e.trim().to_string(), true),
+                    None => text_result(text, false),
+                },
+                _ => {
+                    state.screenshots.lock().unwrap().remove(&rid);
+                    text_result("Timed out waiting for the app to merge the decks.".into(), true)
+                }
+            }
+        }
         "review_changes" => {
             if state.events.receiver_count() == 0 {
                 return text_result("The app isn't open in a browser, so the review can't be reached right now.".into(), true);
@@ -553,6 +614,7 @@ async fn call_tool(state: &AppState, chat_id: &str, name: &str, args: &Value) ->
                 "type": "review", "requestId": rid, "projectId": pid, "deck": s("deck"), "action": s("action"),
                 "decision": s("decision"), "keys": args.get("keys").cloned().unwrap_or(json!([])),
                 "slides": args.get("slides").cloned().unwrap_or(json!([])), "kinds": args.get("kinds").cloned().unwrap_or(json!([])),
+                "note": s("note"), "text": args.get("text").cloned().unwrap_or(Value::Null), "keep": s("keep"),
             }));
             match tokio::time::timeout(Duration::from_secs(60), rx).await {
                 Ok(Ok(text)) => match text.strip_prefix("error:") {
